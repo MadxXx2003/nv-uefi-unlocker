@@ -1193,6 +1193,34 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 /// FUSE_WDATA and never issues CMD_WRITE. Failure restores the target
 /// OPT/CTRL/DEFECTIVE/DISABLE_CP shadows; after Row-0/1 sense it keeps
 /// EN_SW_OVERRIDE=1.
+/// Run the opt-in TU106 FBP3 + ROP/L2-slice3 experiment. The core
+/// performs Row-0/1 re-sense, volatile shadow restore, target writes and
+/// status/audit verification. FBIO/FBPA are read-only throughout.
+pub fn run_fbp_rop_edit(
+    gpu: &TxGpu,
+) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
+    info!("FBP-ROP-EDIT: BEGIN TU106-only FBP3 + ROP/L2 slice3 volatile shadow experiment (Row-0/1 re-sense; FUSE_WDATA=0; no CMD_WRITE/OTP; FBIO and FBPA read-only)");
+    let mut io = DirectMmio(gpu);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let report = cf::run_fbp_rop_edit(&mut io, &mut shadows);
+    info!(
+        "FBP-ROP-EDIT: DIE={:#x} result={:?} EN_SW(before)={:#x} FBP OPT={:#x}->{:#x} CTRL={:#x}->{:#x} STATUS={:#x}->{:#x} ROP/L2 OPT={:#x}->{:#x} STATUS={:#x}->{:#x} FBIO audit OPT/STATUS={:#x}/{:#x} FBPA audit OPT/STATUS={:#x}/{:#x} shadows-restored={} restore-failed={} WDATA={:#x}",
+        report.die_id, report.result, report.en_sw_before,
+        report.fbp_disable_before, report.fbp_disable_after,
+        report.fbp_ctrl_before, report.fbp_ctrl_after,
+        report.fbp_status_before, report.fbp_status_after,
+        report.rop_disable_before, report.rop_disable_after,
+        report.rop_status_before, report.rop_status_after,
+        report.fbio_disable_audit, report.fbio_status_audit,
+        report.fbpa_disable_audit, report.fbpa_status_audit,
+        report.shadows_restored, report.shadow_restore_failed, report.wdata
+    );
+    match report.result {
+        Ok(()) => Ok(report),
+        Err(_) => Err(crate::tx::TxError::ETpcEdit),
+    }
+}
+
 pub fn run_tpc_edit(
     gpu: &TxGpu,
     options: cf::TpcEditOptions,
