@@ -1100,6 +1100,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             }
         }
     }
+    if config::bar1resize() && rebar_pair.is_none() {
+        info!("REBAR: bar1resize requested but no ReBAR pair was resolved; dedicated BAR1 placement skipped, zero writes");
+    }
     if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
@@ -1264,6 +1267,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 }
                             }
                         }
+                    } else if config::bar1resize() {
+                        // The dedicated mode must never silently fall back
+                        // to the plain Stage A pair path. A zero select has
+                        // no BAR1 aperture to place.
+                        info!("REBAR: REFUSED - bar1resize requires a nonzero ReBAR select; plain pair path suppressed, zero XVE writes");
+                        pair_skipped = true;
+                        refused_before_write = true;
                     } else {
                         // No Stage B arm: the plain Stage A pair writes on the
                         // current BAR1 config (0 on a side = that write is
