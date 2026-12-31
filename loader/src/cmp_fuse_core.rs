@@ -2061,6 +2061,22 @@ pub const fn gr_topo_fbio_slots(v: u32) -> u32 {
 pub const fn ring_enum_count(v: u32) -> u32 {
     v & 0x1f
 }
+pub const fn fbp_ltc_enable_mask(status_word: u32, ltc_per_fbp: u32) -> u32 {
+    if ltc_per_fbp == 0 || ltc_per_fbp > 31 {
+        0
+    } else {
+        (!status_word) & ((1u32 << ltc_per_fbp) - 1)
+    }
+}
+
+pub const fn fbp_active_mask(status_word: u32, enumerated_fbps: u32) -> u32 {
+    if enumerated_fbps == 0 || enumerated_fbps > 31 {
+        0
+    } else {
+        (!status_word) & ((1u32 << enumerated_fbps) - 1)
+    }
+}
+
 pub const fn ring_command_cmd(v: u32) -> u32 {
     v & 0x3f
 }
@@ -4823,6 +4839,8 @@ pub const FUSE_OPT_ROP_L2_DISABLE_CP: u32 = 0x0002_12e4;
 pub const FUSE_STATUS_OPT_ROP_L2_FBP_BASE: u32 = 0x0002_1d70;
 pub const FUSE_STATUS_OPT_ROP_L2_FBP_COUNT: usize = 4;
 pub const FUSE_STATUS_OPT_ROP_L2_FBP3: u32 = FUSE_STATUS_OPT_ROP_L2_FBP_BASE + 3 * 4;
+/// PTOP physical LTCs per FBP (`0x22450`, low five bits on this Turing capture).
+pub const PTOP_LTC_PER_FBP: u32 = 0x0002_2450;
 pub const FUSE_OPT_FBPA_DISABLE_AUDIT: u32 = 0x0002_1368;
 pub const FUSE_STATUS_FBPA_AUDIT: u32 = 0x0002_1c18;
 pub const FUSE_OPT_FBIO_DISABLE_AUDIT: u32 = 0x0002_136c;
@@ -4872,6 +4890,9 @@ pub struct FbpRopEditReport {
     pub gr_topo: u32,
     pub ring_enum_fbp: u32,
     pub ring_enum_ltc: u32,
+    pub ptop_ltc_per_fbp: u32,
+    pub active_fbp_mask: u32,
+    pub active_ltc_mask_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
     pub rop_count: u32,
     pub fbio_slots: u32,
     pub rop_status_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
@@ -4890,6 +4911,8 @@ impl FbpRopEditReport {
             fbpa_disable_audit: 0, fbpa_status_audit: 0,
             shadows_restored: 0, shadow_restore_failed: 0, wdata: 0,
             gr_topo: 0, ring_enum_fbp: 0, ring_enum_ltc: 0,
+            ptop_ltc_per_fbp: 0, active_fbp_mask: 0,
+            active_ltc_mask_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
             rop_count: 0, fbio_slots: 0,
             rop_status_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
         }
@@ -4924,6 +4947,7 @@ fn execute_fbp_rop_edit(
     report.gr_topo = io.read32(GR_TOPO_STATUS);
     report.ring_enum_fbp = io.read32(RING_ENUM_FBP);
     report.ring_enum_ltc = io.read32(RING_ENUM_LTC);
+    report.ptop_ltc_per_fbp = io.read32(PTOP_LTC_PER_FBP) & 0x1f;
     report.rop_count = gr_topo_rop_count(report.gr_topo);
     report.fbio_slots = gr_topo_fbio_slots(report.gr_topo);
 
@@ -4938,8 +4962,13 @@ fn execute_fbp_rop_edit(
     for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
         report.rop_status_by_fbp[index] =
             io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+        report.active_ltc_mask_by_fbp[index] = fbp_ltc_enable_mask(
+            report.rop_status_by_fbp[index], report.ptop_ltc_per_fbp,
+        );
     }
-    let rop_status = report.rop_status_by_fbp[3];
+    report.active_fbp_mask = fbp_active_mask(fbp_status, ring_enum_count(report.ring_enum_fbp));
+    // Keep the legacy scalar diagnostic explicitly tied to physical FBP3;
+    // it is not a generic ROP/L2 status for the active GPU.
 
     // FBIO/FBPA are deliberately captured as part of the same partition
     // state. They must not be treated as unrelated audit-only resources.
@@ -4965,6 +4994,7 @@ fn execute_fbp_rop_edit(
 
     if [ctrl, dbg, report.en_sw_before, report.wdata,
         report.gr_topo, report.ring_enum_fbp, report.ring_enum_ltc,
+        report.ptop_ltc_per_fbp,
         fbp_opt, fbp_def, fbp_cp, fbp_ctrl, fbp_status,
         rop_opt, rop_def, rop_cp, rop_status,
         fbio_opt, fbio_status, fbpa_opt, fbpa_status]
