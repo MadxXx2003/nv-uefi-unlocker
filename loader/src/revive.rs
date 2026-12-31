@@ -1182,10 +1182,10 @@ fn sbr_gpu_impl(
     // relocates them; otherwise XhciDxe's ExitBootServices() callback hangs
     // polling a reset/unmapped BAR0 during OS bootloader handoff.
     //
-    // Fail closed: require both a non-failing DisconnectController status
-    // (SUCCESS or NOT_FOUND) AND positive detachment proof via a transient
-    // Exclusive PciIo open probe. If any sibling driver remains bound, abort
-    // SBR before resetting the bus.
+    // DisconnectController is the authoritative driver-stop operation:
+    // SUCCESS and NOT_FOUND allow SBR to proceed; a genuine error aborts it.
+    // The transient Exclusive PciIo probe below is diagnostic only because
+    // ACCESS_DENIED can reflect unrelated protocol opens, not a bound driver.
     let target_loc = (seg, gpu_bus, gpu_dev, gpu_fun);
     for handle in handles.iter() {
         let loc_cls = unsafe {
