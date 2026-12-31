@@ -908,6 +908,29 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
+    // Isolated TU106 ROP/L2 slice3 test. This arm never writes FBP3 OPT or CTRL.
+    let rop_l2_unlock_plan = if config::probe("\\tx-rop-l2-only.txt") {
+        if !cfg!(feature = "tx") {
+            info!("ROP-L2-ONLY: REFUSED - requires the tx build; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        let Some(family) = asset_family(g.device_id) else {
+            info!("ROP-L2-ONLY: REFUSED - 10de:{:04x} has no supported asset family; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        };
+        if family != "tu10x" {
+            info!("ROP-L2-ONLY: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        }
+        if cmp_fuse_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan {
+            info!("ROP-L2-ONLY: REFUSED - mutually exclusive with CMP-FUSE, WDATA probe, and combined FBP/ROP arms; TPC probe/edit may run; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        info!("ROP-L2-ONLY: ARMED for 10de:{:04x} via \\tx-rop-l2-only.txt (TU106 die-id 0x166 required; ROP/L2 bits6-7 only; FBP3 OPT/CTRL untouched; FBIO/FBPA read-only; volatile; no OTP)", g.device_id);
+        true
+    } else {
+        false
+    };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
         boot::open_protocol::<pci::PciIo>(
@@ -1678,6 +1701,7 @@ so no transaction was attempted and nothing was written"
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
         fbp_rop_unlock: fbp_rop_unlock_plan,
+        rop_l2_unlock: rop_l2_unlock_plan,
         wdata_probe: wdata_probe_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
