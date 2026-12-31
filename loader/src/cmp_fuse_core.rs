@@ -4871,6 +4871,7 @@ pub struct FbpRopEditReport {
     pub wdata: u32,
     pub gr_topo: u32,
     pub ring_enum_fbp: u32,
+    pub ring_enum_ltc: u32,
     pub rop_count: u32,
     pub fbio_slots: u32,
     pub rop_status_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
@@ -4888,7 +4889,8 @@ impl FbpRopEditReport {
             fbio_disable_audit: 0, fbio_status_audit: 0,
             fbpa_disable_audit: 0, fbpa_status_audit: 0,
             shadows_restored: 0, shadow_restore_failed: 0, wdata: 0,
-            gr_topo: 0, ring_enum_fbp: 0, rop_count: 0, fbio_slots: 0,
+            gr_topo: 0, ring_enum_fbp: 0, ring_enum_ltc: 0,
+            rop_count: 0, fbio_slots: 0,
             rop_status_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
         }
     }
@@ -4921,6 +4923,7 @@ fn execute_fbp_rop_edit(
 
     report.gr_topo = io.read32(GR_TOPO_STATUS);
     report.ring_enum_fbp = io.read32(RING_ENUM_FBP);
+    report.ring_enum_ltc = io.read32(RING_ENUM_LTC);
     report.rop_count = gr_topo_rop_count(report.gr_topo);
     report.fbio_slots = gr_topo_fbio_slots(report.gr_topo);
 
@@ -4961,7 +4964,7 @@ fn execute_fbp_rop_edit(
     report.fbpa_status_audit = fbpa_status;
 
     if [ctrl, dbg, report.en_sw_before, report.wdata,
-        report.gr_topo, report.ring_enum_fbp,
+        report.gr_topo, report.ring_enum_fbp, report.ring_enum_ltc,
         fbp_opt, fbp_def, fbp_cp, fbp_ctrl, fbp_status,
         rop_opt, rop_def, rop_cp, rop_status,
         fbio_opt, fbio_status, fbpa_opt, fbpa_status]
