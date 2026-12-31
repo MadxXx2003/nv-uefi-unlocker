@@ -132,6 +132,20 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   through the trigger window. Exit-0 pnputil failures such as `Access is
   denied.` (#484) are surfaced with the log path and abort the race early
   instead of being misreported as a plain WPR timeout.
+  Post-0.9.14 FPB rescue (#522): before `--ovr-race` disables a live card, the
+  ECAM rescue now snapshots PCI Flattening Portal Bridge (cap `0x15`) routing
+  vectors on every upstream PCIe bridge via FPBVAC/FPBVAD. Windows `pci.sys`
+  clears those vectors on disable on Intel Barlow Ridge (`8086:5786`) USB4/TB5
+  bridges; `ECAM-RESCUE` restores only changed entries with readback and then
+  re-checks `PMC_BOOT_0`, covering the #429/#522 topology. Bridge window reads
+  are now aligned dwords (`0x20`/`0x24` shifted), and the PM capability version
+  read (`read_pmcsr`) uses the aligned high half-word too.
+  Post-0.9.14 parent-chain safety (#492): the upstream ECAM walk now stops at
+  the first non-PCI devnode (`ACPI\...` root bridge / `ACPI_HAL\...`) and
+  rejects malformed `CM_DRP_ADDRESS` values instead of treating every
+  ancestor's bus/address properties as a PCI BDF. Older platforms without
+  ECAM/UR containment (X79/C600) can hard-lock on a phantom ECAM read; only
+  PCI-enumerated bridge ancestors are read now.
   0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
   route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
   FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
