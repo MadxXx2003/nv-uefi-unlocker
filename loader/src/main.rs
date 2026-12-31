@@ -865,6 +865,35 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
+    // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. Marker-only and
+    // deliberately isolated from the existing CMP/TPC/WDATA arms. The core
+    // performs a strict PMC_BOOT_0 die gate and live-register preflight.
+    let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
+        if !cfg!(feature = "tx") {
+            info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        let Some(family) = asset_family(g.device_id) else {
+            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} has no supported asset family; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        };
+        if family != "tu10x" {
+            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        }
+        if cmp_fuse_plan.is_some()
+            || tpc_probe_plan.is_some()
+            || tpc_edit_plan.is_some()
+            || wdata_probe_plan
+        {
+            info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE, TPC probe/edit, and WDATA probe arms; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        info!("FBP-ROP-EDIT: ARMED for 10de:{:04x} via \\tx-fbp-rop-unlock.txt (TU106 die-id 0x166 required at runtime; FBP3 bit3 + ROP/L2 bits6-7; FBIO/FBPA read-only; volatile Row-0/1 re-sense; no OTP)", g.device_id);
+        true
+    } else {
+        false
+    };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
         boot::open_protocol::<pci::PciIo>(
@@ -1559,10 +1588,10 @@ so no transaction was attempted and nothing was written"
         // booter and failing at the post-boot gate preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
+            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan)
         {
             info!(
-                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe/tx-fbp-rop-unlock require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
             );
             return CardOutcome::NotAttempted;
         }
@@ -1612,6 +1641,7 @@ so no transaction was attempted and nothing was written"
         cmp_fuse: cmp_fuse_plan,
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
+        fbp_rop_unlock: fbp_rop_unlock_plan,
         wdata_probe: wdata_probe_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
