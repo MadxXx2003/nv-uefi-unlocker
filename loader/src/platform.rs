@@ -108,12 +108,6 @@ pub(crate) struct Scan {
     /// relocation: the dance needs the config offset + width + PciIo of
     /// each behind-the-parent BAR it moves).
     pub(crate) bars: Vec<BarEntry>,
-    /// False when any bookkeeping BAR failed the live config class-bit
-    /// cross-check. Read-only diagnostics may still use the booked
-    /// ranges conservatively, but Stage B must refuse with zero writes:
-    /// a misaligned walk would derive a wrong sibling config offset and
-    /// write to the wrong register.
-    pub(crate) bar_map_trusted: bool,
 }
 
 /// One endpoint memory BAR as the scan saw it.
@@ -133,18 +127,21 @@ pub(crate) struct BarEntry {
     /// 64-bit BAR (the dword at +4 is the address high half).
     pub(crate) g64: bool,
     pub(crate) win: Window,
+    /// The firmware's BAR bookkeeping slot resolved to a live config
+    /// register with matching memory/width type bits. Only relevant when
+    /// this BAR is inside the target parent's relocation set.
+    pub(crate) map_trusted: bool,
 }
 
 pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
     let mut used = Vec::new();
     let mut bridges = Vec::new();
     let mut bars = Vec::new();
-    let mut bar_map_trusted = true;
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
         Ok(h) => h,
         Err(e) => {
             info!("PLATFORM-SCAN: locate_handle_buffer failed: {:?}", e.status());
-            return Scan { used, bridges, bars, bar_map_trusted };
+            return Scan { used, bridges, bars };
         }
     };
     for handle in handles.iter() {
@@ -278,6 +275,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                                 off_lo: off,
                                 g64: gran == 64,
                                 win: w,
+                                map_trusted: type_ok,
                             });
                         }
                     }
@@ -287,7 +285,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
             i += 1;
         }
     }
-    Scan { used, bridges, bars, bar_map_trusted }
+    Scan { used, bridges, bars }
 }
 
 pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> {
@@ -1459,8 +1457,19 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         .bars
         .iter()
         .filter(|b| behind_pool.is_some_and(|p| b.win.overlaps(&p)))
-        .copied()
+.copied()
         .collect();
+    // Only BARs that Stage B may relocate need a trusted config-register
+    // mapping. A malformed/unusual BAR on an unrelated device remains a
+    // conservative occupied range and must not veto this GPU's transaction.
+    let bar_map_trusted = crate::pci_cap_core::placement_bar_maps_trusted(
+        scan.bars.iter().map(|b| {
+            (
+                behind_pool.is_some_and(|p| b.win.overlaps(&p)),
+                b.map_trusted,
+            )
+        }),
+    );
     let multi_root_chain = chain.last().is_some_and(|b| b.primary != 0);
     let root_bdf_hint = chain
         .last()
