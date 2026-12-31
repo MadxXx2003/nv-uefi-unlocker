@@ -2089,7 +2089,7 @@ where
                 Ok(saved) => {
                     if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
-                        restore_bar1resize_companions(&companion_protos, &companion_states);
+                        restore_bar1resize_companions(companion_protos, &companion_states);
                         if let Some((base, length)) = gcd_reservation {
                             gcd_release_exact(base, length);
                         }
