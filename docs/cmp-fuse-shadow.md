@@ -1465,9 +1465,21 @@ The relevant RTX 2060 Mobile capture reports this candidate state:
 
 The previous implementation cleared FBP bit 3 and ROP/L2 bits 6–7 (or only the ROP/L2 bits in ROP-only mode), while deliberately leaving FBPA and FBIO unchanged. That is an incomplete memory-partition transition: enabling the ROP/L2 portion while its parent FBP/FBPA/FBIO paths remain disabled can leave the display and memory subsystem with an inconsistent topology. The observed black-screen/backlight failure is consistent with this, though it does not yet prove which write is the immediate trigger.
 
-**Do not infer physical slot indices from the ring count alone.** The sample reports `RING_ENUM_FBP=3`, but that is the number of enumerated stations, not necessarily the maximum physical FBP index. The TU104 cold-value capture demonstrates disabled physical FBP slots above the active count. Likewise, `GR_TOPO=0x06030003` decodes to 3 ROP partitions and 6 FBIO slots; it does not by itself prove whether candidate FBP3 is physically wired or merely SKU-disabled.
+**The physical mapping is now decoded from the dump rather than guessed.** The PTOP value at `0x22450` is `2` LTCs per FBP. The per-FBP words at `0x21d70 + 4*fbp` are the LTC-disable masks; the active LTC mask is `(~word) & ((1 << LTC_PER_FBP) - 1)`. Your values are:
 
-A close Turing precedent exists in upstream [issue #187](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/187): a TU104 RTX 2060 KO had FBP2 and FBIO2 disabled, `STATUS_OPT_ROP_L2_FBP2=0x3`, three active ROP partitions and six FBIO slots; inspection found the corresponding two GDDR6 PCB pads empty. That is a real example where an apparently non-defective floorsweep slot is a product/board configuration cut with no memory devices populated. Your TU106's aligned FBP/FBPA/FBIO bit-3 disables, ROP/L2 word-3 value `0x3`, and 3-ROP/6-FBIO topology are structurally similar. This makes an unpopulated fourth memory partition a serious possibility—not proof, because your exact laptop PCB has not been inspected. A zero DEFECTIVE mask does not establish that GDDR6 devices, routing, power, or board support exist.
+| Physical FBP | `0x21d70 + 4*fbp` | Raw disable word | Active LTC mask | Interpretation |
+|---|---:|---:|---:|---|
+| FBP0 | `0x21d70` | `0x0` | `0b11` | 2 LTCs active |
+| FBP1 | `0x21d74` | `0x0` | `0b11` | 2 LTCs active |
+| FBP2 | `0x21d78` | `0x0` | `0b11` | 2 LTCs active |
+| FBP3 | `0x21d7c` | `0x3` | `0b00` | no LTCs active |
+| FBP4+ | subsequent words | `0x3` | `0b00` | no LTCs active |
+
+That gives exactly 3 FBPs × 2 LTCs = 6 active LTCs, matching `RING_ENUM_FBP=3` and `RING_ENUM_LTC=6`. The global `ROP_L2_DISABLE=0xc0` is bits 6–7: the two LTC positions belonging to FBP3 in the flattened 2-LTC-per-FBP layout. It is **not** evidence of two disabled ROP/L2 slices inside an existing FBP. Likewise `FBP_DISABLE=0x08`, `FBPA_DISABLE=0x08`, and `FBIO_DISABLE=0x08` all mark index 3; the effective FBP status `0xf8` has bits 0–2 active and index 3 onward disabled.
+
+**Conclusion: FBP3 is not an active physical partition on this TU106 configuration.** The previous code's FBP3 + ROP/L2 slice-3 write was aimed at an absent partition. The ROP-only attempt was also not a valid independent experiment: it attempted to enable LTC positions 6–7 without an FBP/FBPA/FBIO path. Neither a different re-sense order nor a more aggressive shadow restore can create the missing physical memory partition.
+
+A close Turing precedent exists in upstream [issue #187](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/187): a TU104 RTX 2060 KO had FBP2 and FBIO2 disabled, `STATUS_OPT_ROP_L2_FBP2=0x3`, three active ROP partitions and six FBIO slots; inspection found the corresponding two GDDR6 PCB pads empty. That is a real example where an apparently non-defective floorsweep slot is a product/board configuration cut with no memory devices populated. Your TU106's aligned FBP/FBPA/FBIO bit-3 disables, ROP/L2 word-3 value `0x3`, and 3-ROP/6-FBIO topology are consistent with an absent fourth partition. The register topology establishes that FBP3 has no active LTCs; physical inspection would still be needed to determine the exact PCB population and whether any dormant routing exists. A zero DEFECTIVE mask does not establish that GDDR6 devices, routing, power, or board support exist.
 
 The current code therefore refuses all FBP/ROP target writes and records a read-only audit instead:
 - `GR_TOPO` (ROP count and FBIO slots), `RING_ENUM_FBP`, and `RING_ENUM_LTC`;
