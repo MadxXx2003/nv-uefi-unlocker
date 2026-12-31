@@ -868,10 +868,10 @@ const BAR1RESIZE_BAR3_SIZE: u64 = 0x0000_0000_0200_0000;
 const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
 const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
-/// The ZBook G6 / Quadro RTX 3000 fallback is a LAST-RESORT planner
-/// ceiling, never an unconditional address assignment. Require the exact
-/// GPU/root-port identities, a host-decode pool containing the whole range,
-/// and a currently-free GCD MMIO descriptor before the planner may use it.
+/// Validate the fixed ZBook G6 / Quadro RTX 3000 BAR1-resize window.
+/// This is not a planner ceiling: bar1resize uses this exact window and
+/// refuses unless the GPU/root-port identity, host decode, and free GCD
+/// descriptor all cover it.
 fn known_bar1resize_window(
     gpu: &crate::tx::TxGpu,
     g: &FoundGpu,
@@ -903,7 +903,7 @@ fn known_bar1resize_window(
         || crs_ceiling.is_some_and(|p| p.contains_window(&window));
     if !host_decodes_it {
         info!(
-            "REBAR-PLACE: known-layout fallback unavailable - host decode does not contain {:?}",
+            "REBAR-PLACE: fixed-layout preflight failed - host decode does not contain {:?}",
             window
         );
         return None;
@@ -1464,10 +1464,6 @@ where
             return refused();
         };
         if scan.chain.len() != 1
-            || fixed_window != Window::from_start_len(
-                BAR1RESIZE_BAR3_BASE,
-                BAR1RESIZE_BRIDGE_WINDOW_SIZE,
-            ).unwrap_or(fixed_window)
             || !fixed_window.contains_window(&bar1_target)
             || !fixed_window.contains_window(&bar3_target)
             || encode_prefetch_window(fixed_window).is_none()
@@ -1548,7 +1544,7 @@ where
             false,
         )
     };
-    if placement.is_none() && gcd_active {
+    if !bar1resize && placement.is_none() && gcd_active {
         if let Some(fb) = fallback_ceiling {
             let retry = plan_placement_chain(
                 bar1,
