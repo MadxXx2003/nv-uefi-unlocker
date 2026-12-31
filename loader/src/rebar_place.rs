@@ -926,7 +926,7 @@ fn known_bar1resize_window(
 /// configuration. AllocateAddress=2, MemoryMappedIo=1, 32 MiB alignment.
 /// The reservation is retained after a successful XVE pair and released on
 /// every verified rollback path.
-fn gcd_reserve_exact(base: u64, length: u64, device: uefi::Handle) -> bool {
+fn gcd_reserve_exact(base: u64, length: u64, alignment: u64, device: uefi::Handle) -> bool {
     let Some((allocate, free)) = gcd_allocate_services() else {
         info!("REBAR-PLACE: REFUSED - DXE GCD allocate/free services unavailable; zero PCI writes");
         return false;
@@ -935,7 +935,7 @@ fn gcd_reserve_exact(base: u64, length: u64, device: uefi::Handle) -> bool {
     // SAFETY: the DXE Services table was signature/size checked by
     // gcd_allocate_services; arguments follow EFI_DXE_SERVICES.
     let status = unsafe {
-        allocate(2, 1, 25, length, &mut actual, boot::image_handle(), device)
+        allocate(2, 1, alignment, length, &mut actual, boot::image_handle(), device)
     };
     if status != Status::SUCCESS || actual != base {
         info!(
@@ -951,7 +951,7 @@ fn gcd_reserve_exact(base: u64, length: u64, device: uefi::Handle) -> bool {
         }
         return false;
     }
-    info!("REBAR-PLACE: GCD exact reservation PASS base={base:#x} length={length:#x}");
+    info!("REBAR-PLACE: GCD exact reservation PASS base={base:#x} length={length:#x} alignment=2^{alignment}");
     true
 }
 
@@ -1845,22 +1845,41 @@ where
                 }
             }
             let bridges_changed = levels.iter().any(|l| l.changed);
-            let fallback_reserved = if fixed_layout_fallback {
+            let gcd_reservation = if bar1resize {
+                let reserve_window = plan.levels[0].new;
+                let Some((_, free)) = gcd_free_at(reserve_window.start) else {
+                    info!(
+                        "REBAR-PLACE: REFUSED - dedicated BAR1 expansion has no free GCD MMIO descriptor at {:#x}; zero PCI writes",
+                        reserve_window.start
+                    );
+                    return refused();
+                };
+                if !free.contains_window(&reserve_window) {
+                    info!(
+                        "REBAR-PLACE: REFUSED - final bridge window {:?} is not wholly free in GCD descriptor {:?}; zero PCI writes",
+                        reserve_window, free
+                    );
+                    return refused();
+                }
+                // PCI prefetchable windows are 1 MiB-granular. The known
+                // fallback is additionally 32 MiB-aligned by construction.
+                let alignment = if fixed_layout_fallback { 25 } else { 20 };
                 if !gcd_reserve_exact(
-                    BAR1RESIZE_GPU_BASE,
-                    BAR1RESIZE_GPU_WINDOW_SIZE,
+                    reserve_window.start,
+                    reserve_window.len(),
+                    alignment,
                     scan.chain[0].handle,
                 ) {
                     return refused();
                 }
-                true
+                Some((reserve_window.start, reserve_window.len()))
             } else {
-                false
+                None
             };
             match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
                 Err(DanceFail::ZeroWrite) => {
-                    if fallback_reserved {
-                        gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                    if let Some((base, length)) = gcd_reservation {
+                        gcd_release_exact(base, length);
                     }
                     refused()
                 }
@@ -1876,8 +1895,8 @@ where
                 Ok(saved) => {
                     if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
-                        if fallback_reserved {
-                            gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                        if let Some((base, length)) = gcd_reservation {
+                            gcd_release_exact(base, length);
                         }
                         return ArmResult {
                             outcome: Outcome::RolledBack,
