@@ -5058,7 +5058,8 @@ pub fn run_fbp_rop_edit(
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
 ) -> FbpRopEditReport {
     let mut report = FbpRopEditReport::new();
-    report.result = execute_fbp_rop_edit(io, shadows, &mut report);
+    let result = execute_fbp_rop_edit(io, shadows, &mut report);
+    report.result = result;
     report
 }
 
