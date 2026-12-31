@@ -1026,10 +1026,11 @@ fn known_bar1resize_window(
 }
 
 /// Reserve a dedicated BAR1 expansion window at its exact base in GCD before
-/// touching PCI configuration. AllocateAddress=2, MemoryMappedIo=1; alignment
-/// is supplied by the caller (1 MiB for generic bridge windows, 32 MiB for the
-/// known ZBook fallback). Keep it after a successful XVE pair; release on every
-/// verified rollback path.
+/// touching PCI configuration. AllocateAddress=2, MemoryMappedIo=3 (the PI
+/// EFI_GCD_MEMORY_TYPE enum; 1 is Reserved); alignment is supplied by the
+/// caller (1 MiB for generic bridge windows, 32 MiB for the known ZBook
+/// fallback). Keep it after a successful XVE pair; release on every verified
+/// rollback path.
 fn gcd_reserve_exact(base: u64, length: u64, alignment: u64, device: uefi::Handle) -> bool {
     let Some((allocate, free)) = gcd_allocate_services() else {
         info!("REBAR-PLACE: REFUSED - DXE GCD allocate/free services unavailable; zero PCI writes");
@@ -1039,7 +1040,7 @@ fn gcd_reserve_exact(base: u64, length: u64, alignment: u64, device: uefi::Handl
     // SAFETY: the DXE Services table was signature/size checked by
     // gcd_allocate_services; arguments follow EFI_DXE_SERVICES.
     let status = unsafe {
-        allocate(2, 1, alignment, length, &mut actual, boot::image_handle(), device)
+        allocate(2, reswin::gcd::MEMORY_MAPPED_IO, alignment, length, &mut actual, boot::image_handle(), device)
     };
     if status != Status::SUCCESS || actual != base {
         info!(
