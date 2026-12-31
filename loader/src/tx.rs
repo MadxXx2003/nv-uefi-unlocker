@@ -1112,6 +1112,9 @@ pub struct TxAssets {
     /// FBIO/FBPA are audit-only; no OTP programming is performed.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub fbp_rop_unlock: bool,
+    /// ROP/L2 slice3-only volatile shadow experiment; FBP3 target shadows untouched.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub rop_l2_unlock: bool,
     /// Digital-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe marker
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
@@ -2983,6 +2986,17 @@ pub fn run_transaction(
                     tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
                     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                     info!("TX: stock signature restored (FBP-ROP-EDIT failure unwind)");
+                    return Err(e);
+                }
+            }
+            if assets.rop_l2_unlock {
+                if let Err(e) = crate::cmp_fuse_host::run_rop_l2_edit(gpu) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (ROP-L2-ONLY failure unwind)");
                     return Err(e);
                 }
             }
