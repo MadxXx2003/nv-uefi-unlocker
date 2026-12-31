@@ -4892,9 +4892,11 @@ fn restore_fbp_rop_targets(
 ) -> bool {
     if !rop_only {
         io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
-        io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
     }
     io.write32(FUSE_OPT_ROP_L2_DISABLE, rop_opt);
+    if !rop_only {
+        io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
+    }
     for _ in 0..50 {
         let fs = io.read32(FUSE_STATUS_OPT_FBP);
         let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
@@ -5057,9 +5059,11 @@ fn execute_fbp_rop_edit(
     let want_ctrl = if rop_only { fbp_ctrl } else { fbp_ctrl & !0x08 };
     if !rop_only {
         io.write32(FUSE_OPT_FBP_DISABLE, want_fbp);
-        io.write32(FUSE_CTRL_OPT_FBP, want_ctrl);
     }
     io.write32(FUSE_OPT_ROP_L2_DISABLE, want_rop);
+    if !rop_only {
+        io.write32(FUSE_CTRL_OPT_FBP, want_ctrl);
+    }
 
     for _ in 0..50 {
         let fs = io.read32(FUSE_STATUS_OPT_FBP);
