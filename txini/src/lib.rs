@@ -774,8 +774,9 @@ pub struct Resolved {
     /// Stage B reallocation policy (ini-only by design): `shift-only` or
     /// `best-effort` (see `RebarRealloc`).
     pub rebar_realloc: Option<RebarRealloc>,
-    /// Opt-in fixed NVIDIA VSEC BAR1/BAR3 layout transaction, ported from the
-    /// known-good GeForceBar1Uefi spec. It is independent of generic Stage B.
+    /// Opt-in XVE-backed BAR1 placement/resizing path. Uses the existing
+    /// Stage B bridge-window transaction and the selected XVE route; no VSEC
+    /// override writes are performed.
     pub bar1resize: bool,
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
     /// (ini-only; implies best-effort Stage B). Unqualified default for
