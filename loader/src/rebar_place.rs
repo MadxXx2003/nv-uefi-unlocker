@@ -970,8 +970,8 @@ fn gcd_release_exact(base: u64, length: u64) {
 }
 
 /// Prefix of PI `EFI_DXE_SERVICES` through `GetMemorySpaceDescriptor`.
-/// Only the read-only `describe` slot is called; the other slots stay
-/// opaque pointers so the layout is checked below.
+/// The normal planner uses the read-only `describe` slot; the narrowly
+/// gated known-layout fallback additionally uses Allocate/FreeMemorySpace.
 #[repr(C)]
 struct DxeServicesPrefix {
     header: Header,
