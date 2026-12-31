@@ -204,20 +204,23 @@ fn quiesce_bar1resize_companions(
             return None;
         };
         let Some(loc) = pci.get_location() else {
-            restore_bar1resize_companions(&protos, &states);
+            drop(pci);
+            restore_bar1resize_companions(protos, &states);
             return None;
         };
         let id = pci.config_read_u32(0x00);
         let expected = if c.loc.3 == 2 { 0x1ada } else { 0x1adb };
         if loc != c.loc || id as u16 != 0x10de || (id >> 16) as u16 != expected {
-            restore_bar1resize_companions(&protos, &states);
+            drop(pci);
+            restore_bar1resize_companions(protos, &states);
             return None;
         }
         let command = pci.config_read_u16(0x04);
         states[i].command = command;
         pci.cfg_write_u16(0x04, command & !0x0007);
         if pci.config_read_u16(0x04) & 0x0007 != 0 {
-            restore_bar1resize_companions(&protos, &states);
+            protos.push(pci);
+            restore_bar1resize_companions(protos, &states);
             return None;
         }
         protos.push(pci);
@@ -2074,7 +2077,7 @@ where
                     refused()
                 }
                 Err(DanceFail::RolledBack) => {
-                    restore_bar1resize_companions(&companion_protos, &companion_states);
+                    restore_bar1resize_companions(companion_protos, &companion_states);
                     if let Some((base, length)) = gcd_reservation {
                         gcd_release_exact(base, length);
                     }
@@ -2097,13 +2100,16 @@ where
                     }
                     let pair_res = pair();
                     match pair_res {
-                        Ok(()) => ArmResult {
+                        Ok(()) => {
+                            info!("REBAR-PLACE: NVIDIA xHCI .2 and UCSI .3 remain disconnected with IO/MEM/BME disabled for Windows re-enumeration");
+                            drop(companion_protos);
+                            ArmResult {
                             outcome: Outcome::Placed {
                                 base: plan.base,
                                 expanded: true,
                             },
                             pair: Some(Ok(())),
-                        },
+                        }},
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
                             restore_bar1resize_companions(&companion_protos, &companion_states);
