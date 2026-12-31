@@ -1735,6 +1735,11 @@ pub fn resolve(
             "{INI_PATH}: 'rebar_place_at' supplies an expansion ceiling and conflicts with rebar_realloc = shift-only - use rebar_realloc = best-effort (or drop rebar_place_at)"
         ));
     }
+    if r.bar1resize && r.rebar_realloc.is_some() {
+        errs.push(format!(
+            "{INI_PATH}: 'bar1resize' selects the dedicated XVE-backed BAR1 placement path and conflicts with 'rebar_realloc' - remove rebar_realloc; use rebar_place_at only if an explicit expansion ceiling is required"
+        ));
+    }
     if errs.is_empty() {
         Ok(r)
     } else {
