@@ -881,6 +881,35 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
+    // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. Marker-only and
+    // deliberately isolated from the existing CMP/TPC/WDATA arms. The core
+    // performs a strict PMC_BOOT_0 die gate and live-register preflight.
+    let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
+        if !cfg!(feature = "tx") {
+            info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        let Some(family) = asset_family(g.device_id) else {
+            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} has no supported asset family; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        };
+        if family != "tu10x" {
+            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        }
+        if cmp_fuse_plan.is_some()
+            || tpc_probe_plan.is_some()
+            || tpc_edit_plan.is_some()
+            || wdata_probe_plan
+        {
+            info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE, TPC probe/edit, and WDATA probe arms; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        info!("FBP-ROP-EDIT: ARMED for 10de:{:04x} via \\tx-fbp-rop-unlock.txt (TU106 die-id 0x166 required at runtime; FBP3 bit3 + ROP/L2 bits6-7; FBIO/FBPA read-only; volatile Row-0/1 re-sense; no OTP)", g.device_id);
+        true
+    } else {
+        false
+    };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
         boot::open_protocol::<pci::PciIo>(
@@ -922,6 +951,12 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // Per-GPU map entries match this card's PCI BDF before any TX-family
     // check; a card with no TX asset family can still be a ReBAR target.
     let rebar_setting = config::rebar_for(g);
+    let bar1resize_enabled = config::bar1resize();
+    info!(
+        "REBAR1: bar1resize flag = {} (dedicated BAR1 + parent-window placement path {})",
+        bar1resize_enabled,
+        if bar1resize_enabled { "ENABLED" } else { "disabled" }
+    );
     // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
     // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
     // explicitly enabled). Legacy marker still forces ON.
@@ -1116,6 +1151,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             }
         }
     }
+    if bar1resize_enabled && rebar_pair.is_none() {
+        info!("REBAR: bar1resize requested but no ReBAR pair was resolved; dedicated BAR1 placement skipped, zero writes");
+    }
     if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
@@ -1166,7 +1204,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     let mut refused_before_write = false;
                     let mut rolled_back = false;
                     let mut placed_info: Option<(u64, bool)> = None;
-                    if rebar_force {
+                    if rebar_force && !bar1resize_enabled {
                         info!(
                             "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force \
                              ignores all rebar risk checks and forces the plain Stage A XVE \
@@ -1180,17 +1218,46 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_route,
                         );
                     } else if rebar_idx != 0
-                        && (config::rebar_realloc().is_some()
+                        && (bar1resize_enabled
+                            || config::rebar_realloc().is_some()
                             || config::rebar_place_at_for(g).is_some())
                     {
-                        let realloc_mode = config::rebar_realloc()
-                            .unwrap_or(txini::RebarRealloc::BestEffort);
+                        // bar1resize is an opt-in selector for this XVE-backed
+                        // BAR1 + bridge-window placement path. It deliberately
+                        // takes precedence over rebar_force and never enters
+                        // the GPC/TPC unlock code. Keep the existing planner,
+                        // decode-quiesce dance, sibling relocation, readback,
+                        // and verified rollback; the XVE route remains the
+                        // sole ReBAR size/advertisement writer.
+                        let realloc_mode = if bar1resize_enabled {
+                            txini::RebarRealloc::BestEffort
+                        } else {
+                            config::rebar_realloc()
+                                .unwrap_or(txini::RebarRealloc::BestEffort)
+                        };
+                        if bar1resize_enabled {
+                            info!(
+                                "REBAR1: ENTER dedicated BAR1 placement path - size_idx={} advertise={} mode={:?} target={} BAR1; Stage B planner/witness/relocation is now running",
+                                rebar_idx,
+                                rebar_adv,
+                                realloc_mode,
+                                if rebar_idx == 0 { "current" } else { "requested" }
+                            );
+                        } else {
+                            info!(
+                                "REBAR-PLACE: ENTER placement path - size_idx={} advertise={} mode={:?} (armed by rebar_realloc/rebar_place_at; bar1resize flag is OFF)",
+                                rebar_idx,
+                                rebar_adv,
+                                realloc_mode
+                            );
+                        }
                         let arm = rebar_place::run_arm(
                             &gpu,
                             g,
                             rebar_idx as u8,
                             rebar_adv as u8,
                             realloc_mode,
+                            bar1resize_enabled,
                             || {
                                 tx::run_rebar_with_route(
                                     &gpu,
@@ -1267,6 +1334,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 }
                             }
                         }
+                    } else if config::bar1resize() {
+                        // The dedicated mode must never silently fall back
+                        // to the plain Stage A pair path. A zero select has
+                        // no BAR1 aperture to place.
+                        info!("REBAR: REFUSED - bar1resize requires a nonzero ReBAR select; plain pair path suppressed, zero XVE writes");
+                        pair_skipped = true;
+                        refused_before_write = true;
                     } else {
                         // No Stage B arm: the plain Stage A pair writes on the
                         // current BAR1 config (0 on a side = that write is
@@ -1552,10 +1626,10 @@ so no transaction was attempted and nothing was written"
         // booter and failing at the post-boot gate preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
+            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan)
         {
             info!(
-                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe/tx-fbp-rop-unlock require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
             );
             return CardOutcome::NotAttempted;
         }
@@ -1605,6 +1679,7 @@ so no transaction was attempted and nothing was written"
         cmp_fuse: cmp_fuse_plan,
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
+        fbp_rop_unlock: fbp_rop_unlock_plan,
         wdata_probe: wdata_probe_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged

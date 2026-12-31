@@ -173,16 +173,15 @@ pub enum SiblingDisconnectStatus {
 
 /// Fail-closed acceptance gate for pre-SBR sibling driver detachment.
 ///
-/// Requires BOTH a non-failing disconnect status (`Success` or `NotFound`)
-/// AND positive detachment proof (`exclusive_probe_ok == true`, i.e. a
-/// transient `OpenProtocol(Exclusive)` probe succeeded, proving no driver
-/// still holds `BY_DRIVER` on the sibling `PciIo` handle).
-pub const fn sbr_sibling_detached(
-    disconnect_status: SiblingDisconnectStatus,
-    exclusive_probe_ok: bool,
-) -> bool {
+/// UEFI `DisconnectController` is the operation that asks bound drivers to
+/// stop managing the controller. A successful return means that operation
+/// completed; `NOT_FOUND` means no matching driver was managing it. A
+/// separate `OpenProtocol(Exclusive)` attempt is not a reliable substitute:
+/// it can return `ACCESS_DENIED` because of other protocol opens, without
+/// identifying a still-bound driver. Keep that probe diagnostic-only.
+pub const fn sbr_sibling_detached(disconnect_status: SiblingDisconnectStatus) -> bool {
     matches!(
         disconnect_status,
         SiblingDisconnectStatus::Success | SiblingDisconnectStatus::NotFound
-    ) && exclusive_probe_ok
+    )
 }

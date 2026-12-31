@@ -811,6 +811,10 @@ pub struct Resolved {
     /// Stage B reallocation policy (ini-only by design): `shift-only` or
     /// `best-effort` (see `RebarRealloc`).
     pub rebar_realloc: Option<RebarRealloc>,
+    /// Opt-in XVE-backed BAR1 placement/resizing path. Uses the existing
+    /// Stage B bridge-window transaction and the selected XVE route; no VSEC
+    /// override writes are performed.
+    pub bar1resize: bool,
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
     /// (ini-only; implies best-effort Stage B). Unqualified default for
     /// all GPUs; per-GPU overrides live in `rebar_place_bdf`. Only pin a
@@ -916,6 +920,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         // Ini-only arms on purpose (the agitate_stage precedent): no
         // marker-file fast path for the Stage B reallocation policy.
         "rebar_realloc" => &[],
+        "bar1resize" => &[],
         "rebar_place_at" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
@@ -1529,6 +1534,7 @@ pub fn resolve(
                         _ => unreachable!("enum_value only returns listed values"),
                     });
             }
+            "bar1resize" => r.bar1resize = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_place_at" => {
                 // Accumulated after the loop (same multi-GPU map grammar
                 // as `rebar`).
@@ -1826,6 +1832,11 @@ pub fn resolve(
     if r.rebar_place_any() && r.rebar_realloc == Some(RebarRealloc::ShiftOnly) {
         errs.push(format!(
             "{INI_PATH}: 'rebar_place_at' supplies an expansion ceiling and conflicts with rebar_realloc = shift-only - use rebar_realloc = best-effort (or drop rebar_place_at)"
+        ));
+    }
+    if r.bar1resize && r.rebar_realloc.is_some() {
+        errs.push(format!(
+            "{INI_PATH}: 'bar1resize' selects the dedicated XVE-backed BAR1 placement path and conflicts with 'rebar_realloc' - remove rebar_realloc; use rebar_place_at only if an explicit expansion ceiling is required"
         ));
     }
     if errs.is_empty() {
@@ -2630,6 +2641,17 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let mut set = |p: &str| p == "\\tx-rebar-force.txt";
         let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-rebar-force.txt")));
+    }
+
+    #[test]
+    fn bar1resize_selects_xve_layout_and_rejects_generic_realloc() {
+        assert!(!resolve_ok("").bar1resize);
+        assert!(resolve_ok("bar1resize = true\n").bar1resize);
+        assert!(!resolve_ok("bar1resize = false\n").bar1resize);
+        assert!(!resolve_err("bar1resize = maybe\n").is_empty());
+        assert!(!resolve_err("bar1resize\nrebar_realloc = best-effort\n").is_empty());
+        // A pinned host-decode ceiling remains usable with this path.
+        assert!(resolve_ok("bar1resize\nrebar_place_at = 0x4000000000/0x400000000\n").bar1resize);
     }
 
     #[test]

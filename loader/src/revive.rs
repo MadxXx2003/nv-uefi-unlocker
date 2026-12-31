@@ -1182,10 +1182,10 @@ fn sbr_gpu_impl(
     // relocates them; otherwise XhciDxe's ExitBootServices() callback hangs
     // polling a reset/unmapped BAR0 during OS bootloader handoff.
     //
-    // Fail closed: require both a non-failing DisconnectController status
-    // (SUCCESS or NOT_FOUND) AND positive detachment proof via a transient
-    // Exclusive PciIo open probe. If any sibling driver remains bound, abort
-    // SBR before resetting the bus.
+    // DisconnectController is the authoritative driver-stop operation:
+    // SUCCESS and NOT_FOUND allow SBR to proceed; a genuine error aborts it.
+    // The transient Exclusive PciIo probe below is diagnostic only because
+    // ACCESS_DENIED can reflect unrelated protocol opens, not a bound driver.
     let target_loc = (seg, gpu_bus, gpu_dev, gpu_fun);
     for handle in handles.iter() {
         let loc_cls = unsafe {
@@ -1216,6 +1216,27 @@ fn sbr_gpu_impl(
             }
             Err(_) => crate::pci_cap_core::SiblingDisconnectStatus::Error,
         };
+        // Read COMMAND again after DisconnectController. This is useful
+        // diagnostic evidence, but the register alone is not a driver-
+        // ownership test.
+        let post_cmd = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+        .ok()
+        .map(|p| p.config_read_u16(0x04));
+
+        // Keep the Exclusive open as a diagnostic only. ACCESS_DENIED means
+        // this image could not obtain an exclusive protocol open; it does
+        // NOT mean DisconnectController failed, nor does it identify which
+        // agent owns the conflicting open. DisconnectController's result is
+        // the authoritative driver-stop verdict.
         let exclusive_probe = unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams {
@@ -1226,11 +1247,10 @@ fn sbr_gpu_impl(
                 OpenProtocolAttributes::Exclusive,
             )
         };
-        let exclusive_ok = exclusive_probe.is_ok();
         let exclusive_st = exclusive_probe.as_ref().map(|_| ()).map_err(|e| e.status());
         drop(exclusive_probe);
         info!(
-            "GPU-SBR: pre-SBR sibling disconnect {:04x}:{:02x}:{:02x}.{} class={cls:#08x} pre_cmd={cmd:#06x} disconnect={:?} exclusive_probe={:?}",
+            "GPU-SBR: pre-SBR sibling disconnect {:04x}:{:02x}:{:02x}.{} class={cls:#08x} pre_cmd={cmd:#06x} post_cmd={post_cmd:?} disconnect={:?} exclusive_probe={:?} (diagnostic only)",
             hseg,
             hbus,
             hdev,
@@ -1238,10 +1258,9 @@ fn sbr_gpu_impl(
             st.map(|_| ()),
             exclusive_st
         );
-        if !crate::pci_cap_core::sbr_sibling_detached(dc_status, exclusive_ok) {
+        if !crate::pci_cap_core::sbr_sibling_detached(dc_status) {
             info!(
-                "GPU-SBR: REFUSED - sibling {:04x}:{:02x}:{:02x}.{} failed detachment verification \
-                 (pre_cmd={cmd:#06x}, exclusive_ok={exclusive_ok}); aborting SBR before bus reset",
+                "GPU-SBR: REFUSED - sibling {:04x}:{:02x}:{:02x}.{} DisconnectController failed (pre_cmd={cmd:#06x}, post_cmd={post_cmd:?}, status={dc_status:?}); aborting SBR before bus reset",
                 hseg, hbus, hdev, hfun
             );
             return SbrOutcome::Failed;

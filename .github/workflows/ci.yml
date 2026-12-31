@@ -3,7 +3,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "fix/**"
+      - "personal/bar1resize-layout"
   workflow_dispatch:
 
 permissions:
@@ -64,6 +67,8 @@ jobs:
       - name: EFI build gates
         shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p dist
           cargo efi --locked
           set +e
           python check_efi.py
@@ -73,6 +78,8 @@ jobs:
             echo "::error::check_efi.py: expected read-only exit 2, got $rc"
             exit 1
           fi
+          cp target/x86_64-unknown-uefi/release/loader.efi dist/loader-readonly.efi
+
           cargo build --release -p loader --target x86_64-unknown-uefi --features diag --locked
           set +e
           python check_efi.py
@@ -82,8 +89,20 @@ jobs:
             echo "::error::check_efi.py: expected diag exit 3, got $rc"
             exit 1
           fi
+          cp target/x86_64-unknown-uefi/release/loader.efi dist/loader-diag.efi
+
           cargo efi-tx --locked
           python check_efi.py
+          cp target/x86_64-unknown-uefi/release/loader.efi dist/loader-tx.efi
+
+      - name: Upload EFI binaries
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: efi-binaries-${{ github.sha }}
+          path: dist/*.efi
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Install QEMU/OVMF (Linux)
         if: runner.os == 'Linux'
