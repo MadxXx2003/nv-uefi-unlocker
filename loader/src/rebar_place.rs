@@ -862,11 +862,11 @@ type GcdAllocate = unsafe extern "efiapi" fn(
 ) -> Status;
 type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
 
-const BAR1RESIZE_GPU_BASE: u64 = 0x0000_0041_fe00_0000;
-const BAR1RESIZE_GPU_BAR3_SIZE: u64 = 0x0200_0000;
-const BAR1RESIZE_GPU_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
-const BAR1RESIZE_GPU_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
-const BAR1RESIZE_GPU_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
+const BAR1RESIZE_BAR3_BASE: u64 = 0x0000_0041_fe00_0000;
+const BAR1RESIZE_BAR3_SIZE: u64 = 0x0200_0000;
+const BAR1RESIZE_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
+const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
+const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
 /// The known-good ZBook G6 / Quadro RTX 3000 layout is a LAST-RESORT
 /// fallback, never an unconditional address assignment. Require the exact
@@ -880,7 +880,7 @@ fn known_bar1resize_window(
     crs_ceiling: Option<Window>,
     demand: u64,
 ) -> Option<Window> {
-    if demand != BAR1RESIZE_GPU_BAR1_SIZE
+    if demand != BAR1RESIZE_BAR1_SIZE
         || g.device_id != 0x1f36
         || (g.seg, g.bus, g.dev, g.fun) != (0, 1, 0, 0)
         || scan.chain.len() != 1
@@ -898,7 +898,7 @@ fn known_bar1resize_window(
         return None;
     }
 
-    let window = Window::from_start_len(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE)?;
+    let window = Window::from_start_len(BAR1RESIZE_BAR3_BASE, BAR1RESIZE_BRIDGE_WINDOW_SIZE)?;
     let host_decodes_it = scan.host_pools.iter().any(|p| p.contains_window(&window))
         || crs_ceiling.is_some_and(|p| p.contains_window(&window));
     if !host_decodes_it {
@@ -1463,13 +1463,13 @@ where
                     let target_bar3 = scan.behind_bars.iter().find(|b| {
                         (b.seg, b.bus, b.dev, b.fun) == (g.seg, g.bus, g.dev, g.fun)
                             && b.off_lo == 0x1c
-                            && b.win.len() == BAR1RESIZE_GPU_BAR3_SIZE
+                            && b.win.len() == BAR1RESIZE_BAR3_SIZE
                     });
                     let bar3_landed = target_bar3.is_some_and(|b| {
-                        b.win.start == BAR1RESIZE_GPU_BASE
-                            || p.reloc.iter().any(|(old, new)| *old == b.win && *new == BAR1RESIZE_GPU_BASE)
+                        b.win.start == BAR1RESIZE_BAR3_BASE
+                            || p.reloc.iter().any(|(old, new)| *old == b.win && *new == BAR1RESIZE_BAR3_BASE)
                     });
-                    p.base == BAR1RESIZE_GPU_BAR1_BASE
+                    p.base == BAR1RESIZE_BAR1_BASE
                         && p.levels.len() == 1
                         && p.levels[0].new == fallback_window
                         && bar3_landed
@@ -1479,10 +1479,10 @@ where
             if exact {
                 info!(
                     "REBAR-PLACE: using validated ZBook G6 fallback layout BAR3 {:#x}+{:#x}, BAR1 {:#x}+{:#x}, bridge {:?}",
-                    BAR1RESIZE_GPU_BASE,
-                    BAR1RESIZE_GPU_BAR3_SIZE,
-                    BAR1RESIZE_GPU_BAR1_BASE,
-                    BAR1RESIZE_GPU_BAR1_SIZE,
+                    BAR1RESIZE_BAR3_BASE,
+                    BAR1RESIZE_BAR3_SIZE,
+                    BAR1RESIZE_BAR1_BASE,
+                    BAR1RESIZE_BAR1_SIZE,
                     fallback_window
                 );
                 placement = fallback;
