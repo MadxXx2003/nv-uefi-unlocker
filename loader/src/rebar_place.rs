@@ -191,7 +191,7 @@ fn quiesce_bar1resize_companions(
         let status = boot::disconnect_controller(c.handle, None, None);
         let disconnected = status.is_ok();
         if !disconnected && status.status() != Status::NOT_FOUND {
-            restore_bar1resize_companions(&[], &states);
+            restore_bar1resize_companions(Vec::new(), &states);
             return None;
         }
         states.push(CompanionState { handle: c.handle, disconnected, command: 0 });
@@ -200,7 +200,7 @@ fn quiesce_bar1resize_companions(
     let mut protos = Vec::with_capacity(2);
     for (i, c) in companions.iter().enumerate() {
         let Some(pci) = open_proto(c.handle) else {
-            restore_bar1resize_companions(&protos, &states);
+            restore_bar1resize_companions(protos, &states);
             return None;
         };
         let Some(loc) = pci.get_location() else {
@@ -226,7 +226,7 @@ fn quiesce_bar1resize_companions(
 }
 
 fn restore_bar1resize_companions(
-    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    protos: Vec<uefi::boot::ScopedProtocol<PciIo>>,
     states: &[CompanionState],
 ) {
     for (i, pci) in protos.iter().enumerate() {
@@ -2067,7 +2067,7 @@ where
             }
             match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
                 Err(DanceFail::ZeroWrite) => {
-                    restore_bar1resize_companions(&companion_protos, &companion_states);
+                    restore_bar1resize_companions(companion_protos, &companion_states);
                     if let Some((base, length)) = gcd_reservation {
                         gcd_release_exact(base, length);
                     }
