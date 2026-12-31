@@ -1050,6 +1050,10 @@ pub struct TxAssets {
     /// live TPC registers. `None` = inert.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub tpc_edit: Option<crate::cmp_fuse_core::TpcEditOptions>,
+    /// Opt-in TU106 FBP3 + ROP/L2 slice3 volatile shadow experiment.
+    /// FBIO/FBPA are audit-only; no OTP programming is performed.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub fbp_rop_unlock: bool,
     /// Digital-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe marker
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
@@ -2852,6 +2856,22 @@ pub fn run_transaction(
                         info!("TX: stock signature restored (TPC-EDIT failure unwind)");
                         return Err(e);
                     }
+                }
+            }
+            // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. This is
+            // deliberately a separate marker arm, after the ordinary TPC
+            // stage, and its core refuses non-TU106 silicon before writes.
+            // A failed readback restores the three touched shadows, restores
+            // the stock signature here, and takes the canonical unwind.
+            if assets.fbp_rop_unlock {
+                if let Err(e) = crate::cmp_fuse_host::run_fbp_rop_edit(gpu) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (FBP-ROP-EDIT failure unwind)");
+                    return Err(e);
                 }
             }
             // Digital-only fuse write-gate probe (armed only): re-sense,
