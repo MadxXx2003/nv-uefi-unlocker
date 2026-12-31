@@ -1147,8 +1147,8 @@ where
     let pool = crate::platform::effective_pool(&scan.chain);
     if !scan.bar_map_trusted {
         info!(
-            "REBAR-PLACE: REFUSED - BAR bookkeeping/config walk cross-check failed (unexpected \
-             live type bits); the sibling relocation offset is untrusted; zero writes"
+            "REBAR-PLACE: REFUSED - a BAR behind the target GPU parent failed the \
+             bookkeeping/config walk cross-check; its sibling relocation offset is untrusted; zero writes"
         );
         return refused();
     }
