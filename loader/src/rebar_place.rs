@@ -862,9 +862,6 @@ type GcdAllocate = unsafe extern "efiapi" fn(
 ) -> Status;
 type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
 
-const BAR1RESIZE_BAR3_BASE: u64 = 0x0000_0041_fe00_0000;
-const BAR1RESIZE_BAR3_SIZE: u64 = 0x0200_0000;
-const BAR1RESIZE_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
 const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
 const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
@@ -1458,43 +1455,30 @@ where
                 &scan.avoid,
                 &reloc_windows,
             );
-            let exact = match &fallback {
-                Some(ChainPlacement::Expand(p)) => {
-                    let target_bar3 = scan.behind_bars.iter().find(|b| {
-                        (b.seg, b.bus, b.dev, b.fun) == (g.seg, g.bus, g.dev, g.fun)
-                            && b.off_lo == 0x1c
-                            && b.win.len() == BAR1RESIZE_BAR3_SIZE
-                    });
-                    let bar3_landed = target_bar3.is_some_and(|b| {
-                        b.win.start == BAR1RESIZE_BAR3_BASE
-                            || p.reloc.iter().any(|(old, new)| *old == b.win && *new == BAR1RESIZE_BAR3_BASE)
-                    });
-                    p.base == BAR1RESIZE_BAR1_BASE
-                        && p.levels.len() == 1
-                        && p.levels[0].new == fallback_window
-                        && bar3_landed
-                }
-                _ => false,
-            };
-            if exact {
+            if let Some(ChainPlacement::Expand(plan)) = fallback {
                 info!(
-                    "REBAR-PLACE: using validated ZBook G6 fallback layout BAR3 {:#x}+{:#x}, BAR1 {:#x}+{:#x}, bridge {:?}",
-                    BAR1RESIZE_BAR3_BASE,
-                    BAR1RESIZE_BAR3_SIZE,
-                    BAR1RESIZE_BAR1_BASE,
-                    BAR1RESIZE_BAR1_SIZE,
-                    fallback_window
+                    "REBAR-PLACE: accepting planner-fitted ZBook G6 fallback inside validated host/GCD window {:?}: BAR1 base={:#x}, bridge levels={}, sibling relocations={}",
+                    fallback_window,
+                    plan.base,
+                    plan.levels.len(),
+                    plan.reloc.len()
                 );
-                placement = fallback;
-                fixed_layout_fallback = true;
-                // This exact fallback was independently checked against
-                // both host decode and the free GCD descriptor above; do
-                // not apply the earlier, broader GCD candidate constraint.
+                // The planner owns the placement. Do not impose the old
+                // bench-specific BAR3/BAR1 addresses after it has produced
+                // an expansion plan; the normal execution path below still
+                // validates chain geometry, BAR provenance/width, GCD
+                // availability, readbacks, and the post-write witness.
+                placement = Some(ChainPlacement::Expand(plan));
+                fixed_layout_fallback = false;
+                // The fallback window was independently checked against
+                // host decode and a free GCD descriptor above. The planner's
+                // chosen sub-layout is then validated by the normal path.
                 gcd_active = false;
                 fallback_ceiling = None;
             } else {
                 info!(
-                    "REBAR-PLACE: known-layout fallback refused - planner could not reproduce exact BAR3/BAR1/bridge geometry; zero writes"
+                    "REBAR-PLACE: known-window fallback refused - planner found no expandable placement inside validated window {:?}; zero writes",
+                    fallback_window
                 );
             }
         }
