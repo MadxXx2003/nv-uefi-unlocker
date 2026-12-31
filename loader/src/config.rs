@@ -299,9 +299,11 @@ pub fn reconnect_off() -> bool {
 }
 
 /// True when the ReBAR setting will write a pair (explicit pair or the
-/// per-card `auto` resolution). Read/scan probes are not pair arms.
+/// per-card `auto` resolution). Read/scan probes are not pair arms. Stage C
+/// auto uses the same predicate to decide whether any selected NVIDIA GPU
+/// actually needs the widened root-bus `_CRS` window.
 #[cfg(feature = "diag")]
-fn rebar_pair_armed(setting: Option<RebarSetting>) -> bool {
+pub(crate) fn rebar_pair_armed(setting: Option<RebarSetting>) -> bool {
     match setting {
         Some(RebarSetting::Auto) => true,
         Some(RebarSetting::Pair { select, advertise }) => select != 0 || advertise != 0,
@@ -460,9 +462,11 @@ pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
 }
 
-/// Opt-in CMP 40HX volatile fuse-shadow stage (`cmp_gen3` / `\tx-cmp-gen3.txt`).
-/// Default OFF; the identity gate in `main.rs` refuses any non-`10de:1f0b`
-/// card with zero writes even when armed.
+/// Opt-in CMP mining-card volatile fuse-shadow Gen3 stage (`cmp_gen3` /
+/// `\tx-cmp-gen3.txt`). Default OFF; the identity gate admits CMP 40HX
+/// (`1f0b`) and CMP 50HX (`1e09`) on the shared TU10x six-write payload/host
+/// path and CMP 30HX (`2189`) via the standard TU11x four-gate flow. Any
+/// other card is refused with zero writes even when armed.
 #[cfg(feature = "diag")]
 pub fn cmp_gen3() -> bool {
     flag(FlagArm::CmpGen3)
@@ -494,6 +498,30 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
+/// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only).
+#[cfg(feature = "tx")]
+pub fn ecc() -> Option<txini::EccMode> {
+    ini().and_then(|r| r.ecc)
+}
+
+/// Opt-in POST-FLR PCIe MSI-X capability unhide (`msix = true|false`, ini-only).
+#[cfg(feature = "tx")]
+pub fn msix() -> bool {
+    ini().is_some_and(|r| r.msix)
+}
+
+/// Opt-in POST-FLR ReBAR capability ceiling expansion (`rebar_cap = 128MB..2TB|1..15`, ini-only).
+#[cfg(feature = "tx")]
+pub fn rebar_cap() -> Option<u32> {
+    ini().and_then(|r| r.rebar_cap)
+}
+
+/// Opt-in POST-FLR PCIe SR-IOV unhide and optional VF count (`sriov = true|1..16`, ini-only).
+#[cfg(feature = "tx")]
+pub fn sriov() -> Option<txini::SriovMode> {
+    ini().and_then(|r| r.sriov)
+}
+
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion
@@ -515,6 +543,22 @@ fn gpu_bdf(g: &crate::pci::FoundGpu) -> txini::PciBdf {
 #[cfg(feature = "diag")]
 pub fn rebar_place_at_for(g: &crate::pci::FoundGpu) -> Option<(u64, u64)> {
     ini().and_then(|r| r.rebar_place_at_for(gpu_bdf(g)))
+}
+
+/// Stage C research arm (`acpi_widen = <base>/<len> | auto | 0/0`, ini-only,
+/// tx builds): the ACPI in-RAM `_CRS` widening window requested by the
+/// operator, `auto` for the runtime-selected free slot sized from each
+/// active ReBAR target's actual aperture demand (usable FB -> ReBAR rung
+/// for `rebar = auto`; explicit pair aperture otherwise) plus sibling-
+/// relocation headroom, or `0/0` to disable. Absent defaults to `auto`
+/// (full auto best-effort: zero writes without an active ReBAR arm, on
+/// A4G-capable platforms, or on any failed validation layer). The widening
+/// arm still validates every selected NVIDIA target's identity, CPU
+/// routing, page-table mapping, MTRR caching and occupancy before any
+/// write (zero-write refusal on any doubt).
+#[cfg(feature = "tx")]
+pub fn acpi_widen() -> txini::AcpiWiden {
+    ini().map(|r| r.acpi_widen).unwrap_or_default()
 }
 
 /// The effective WPR-geometry decision, folded with the family: small-WPR

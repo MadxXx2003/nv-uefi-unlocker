@@ -1,5 +1,7 @@
 # `\tx.ini` — 可选聚合配置（issue #290）
 
+**中文** | [English](tx-ini.en.md) | [Русский](tx-ini.ru.md) · [README](../README.md) · [FAQ](faq.md)
+
 > 状态：**已入主线**（`txini/` 为 workspace 成员，issue #290）；`\tx.ini` 现为 maker
 > 默认布局并推荐迁移，marker 文件仍完全受支持（同一臂两处同设 = 拒绝引导）。
 
@@ -64,7 +66,7 @@
 
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
-`host_probe`、`gop_no_reorder`、`rebar_gop`、
+`host_probe`、`gop_no_reorder`、`rebar_gop`、`msix`、
 `rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`quadro`（默认 ON；显式关闭用 `quadro = false` 或 `\tx-no-quadro.txt`）
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
@@ -122,10 +124,22 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 > [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)); other
 > Ampere/Ada/Turing SKUs are not yet hardware-verified.
 
-> **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
-> 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对
-> `10de:1f0b`（CMP 40HX/TU106）生效，armed 时其他设备（含 `1f06`/`1f07`/`2189`）
-> 零写拒绝；需要 `--features tx` 构建与 U 盘根 `\v67-cmp40hx-gen3.bin`
+> **`msix`（POST-FLR MSI-X 能力显露，Ampere/Ada/Turing 同构，默认 OFF）**：`msix = true`
+> 无 marker（ini-only）。POST-FLR 清 `NV_XVE_PRIV_MISC_1 0x08841c` bit29
+> (`CYA_HIDE_MSIX_CAP`) → `CAP_VNDR 0x0880b4` next 指针 `0x00→0xc8`，露出
+> `CAP_MSIX 0x0880c8`（Cap ID `0x11`）；先校验 CAP ID 与读回，不匹配恢复原值。
+> 不需要改载荷（host 写，stock PL0 可及）；GA102 实测 6 向量、零空闲功耗代价，
+> Turing/Ada 同构但待硅上读回确认（Turing `0x8841c` b29=1 实测 `0x20b40500`）。
+> 其余新功能（ECC / XVE 冷复位 / ReBAR cap / SR-IOV）Turing 不同构，见下方值臂。
+
+> **`cmp_gen3`（2026-12-25，可选 CMP 矿卡 Gen3 阶段；2026-12-31 扩围）**：默认 OFF；
+> 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。对
+> `10de:1f0b`（CMP 40HX/TU106）与 `10de:1e09`（CMP 50HX/TU102）走同一 TU10x
+> 六写 `v67-cmp40hx-gen3.bin` + 宿主 fuse-shadow 路径（同一 Turing fuse bank；
+> 50HX 的 `bar_ready` 接受 die `0x162`）；`10de:2189`（CMP 30HX/TU116）由标准
+> TU11x 四门 Gen3 流程承接（40HX 模式的泛化实现，不需要 TU10x 载荷），armed
+> 不再零写拒绝；其他设备（含 `1f06`/`1f07`/`1e04` 等）零写拒绝；
+需要 `--features tx` 构建与 U 盘根 `\v67-cmp40hx-gen3.bin`
 > （falcgen `--gate cmp40hx` 全解锁（SS+Gen3）六写 TU102 载荷，别名 `40hx`/`cmp-gen3`，3 门，SHA-256 `237cb5b0…`，
 > 缺失/不符零写拒绝）。行为=最小 volatile PCIe Gen3 fuse-shadow：载荷六写
 > （FEAT_PLM 开 + DEBUGCTRL_PLM/XVE_B_PLM/XP3G_PLM0 开 + WPR2 HI/LO），宿主
@@ -219,12 +233,13 @@ profile 专用）。
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
 | `tpc_unlock` | `all-off`（裸键/空值等价）/ `all-off-def`（别名 `all-off+def`、`all`）/ 显式位置列表（如 `GPC1.TPC4,GPC2.TPC0`，可与自动模式逗号混写） | `\tx-tpc-unlock.txt`（空文件 = `all-off`） | **20 系全系 TPC fuse-shadow 解锁（2026-12-25）**：`all-off` 只解锁 `STATUS_OPT_TPC_GPC` 置位且 `DEFECTIVE`/`DISABLE_CP` 为 0 的主动屏蔽位（黄 `[OFF]`），保护缺陷位（红 `[DEF]`）；`all-off-def`/`all-off+def`/`all` **连同 DEF 一起解锁（明确有风险，显式允许）**。显式 `GPCx.TPCy` 解锁该位置（清 `OPT_TPC_GPCx_DISABLE`/`CTRL_OPT_TPC_GPCx`/`OPT_TPC_GPCx_DEFECTIVE`/`OPT_TPC_GPCx_DISABLE_CP` 对应位，含 DEF 位置）。**无 PCI ID / 型号 gate**：按 `PMC_BOOT_0` 芯片 ID 选 TU102/TU104/TU106/TU116/TU117 几何，直接读活体寄存器；要求 `--features tx` 与 20 系 `all-gates` 金标 payload（`v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，8 扇 PLM 门全开；制盘默认即 `all-gates`，`-Tu10xPayload ss`/`--tu10x-payload ss` 的历史 2 写金标不带门，若与 TPC 阶段同用，loader 会在任何 GPU 事务前直接拒绝该卡）。位置语法大小写不敏感：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、`1.4`、`GPC1,TPC4`、`GPC1 TPC4`；marker 内容支持 `#` 注释。非法 token、模式冲突、越出 die 几何、与 `tpc_lock` 同位冲突、或在非 Turing / 无剩余活动 GPC 时把活 GPC 的 TPC 全关空 = 零写拒绝；Turing 上 `tpc_lock` 造成单/多路活 GPC 全空会自动转两段式 FLR（见 `tpc_lock`）。与旧 `\tx-tpc-probe.txt` 及 `cmp_gen3` 互斥；无变更计划零写返回。Row-0 sense/恢复、读回验证与错误回滚同 `cmp-fuse-shadow.md` §11；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
 | `tpc_lock` | 显式位置列表（`GPC1.TPC4,...`；不接受模式，空值/裸键拒绝） | `\tx-tpc-lock.txt` | **TPC 锁回（2026-12-25）**：对选定位置置 `OPT_TPC_GPCx_DISABLE` 与 `CTRL_OPT_TPC_GPCx` 对应位（读回要求 `STATUS` 对应位变 1、活动 TPC 数按预期下降）。与 `tpc_unlock` 同一事务内合并执行：**显式 `tpc_lock` 优先于自动模式**（`tpc_unlock = all-off` + `tpc_lock = GPC1.TPC4` = 自动解锁所有 OFF，但保留 GPC1.TPC4 关闭）；同一位置的显式 unlock token 与 lock token 冲突 = 零写拒绝；Turing 上若计划用 `tpc_lock` 把某活 GPC 的全部 TPC 关空，核心置 `lock_emptied_gpcs` 与 `topology_refresh_pending`，把该 GPC 从期望活动拓扑扣除后走两段式 FLR（TU10x 原厂签名复原→PCIe FLR→post-FLR 拓扑复核→Pass 2；TU11x clean post-Gen3 FLR 后复核；失败 fail-closed 回滚）；非 Turing 或会把所有活动 GPC 都关空仍 `WouldEmptyGpc` 零写拒绝。接受与 `tpc_unlock` 相同的位置语法、同样无 PCI ID gate、同样要求 8 门 `all-gates` payload（`ss` 旧金标会被 loader 在事务前拒绝）；legacy marker 空文件拒绝 |
-| `gpc_unlock` | 显式整 GPC 列表 `GPCx`，或 `all-off`；`+def`/`:def` 等后缀拒收；空值/裸键拒绝；显式 `GPCx` 与 `all-off` 可混写取并集 | `\tx-gpc-unlock.txt` | **整 GPC 层解锁（正式两段式路径，2026-12-30；GPC/TPC 两层正交）**：`GPCx` 目标必须在 `STATUS_OPT_GPC` 中为关闭态，否则 `InvalidSelection` 零写；`all-off` 在运行时自动选中所有 `STATUS_OPT_GPC` 关闭且 TPC 行不是全 DEF（至少一个健康 `[OFF]` TPC 可恢复）的整行屏蔽 GPC，全 DEF 整行保持关闭。GPC 层只清选中 GPC 的 `OPT_GPC_DISABLE 0x021350`/`OPT_GPC_DISABLE_CP 0x02122c`/`OPT_GPC_DEFECTIVE 0x0215c4`/`CTRL_OPT_GPC 0x02181c` 目标位及该 GPC 的 PES shadow（`OPT_PES_DISABLE 0x021690`/`OPT_PES_DISABLE_CP 0x021694`/`CTRL_OPT_PES_GPCx`，字段宽度按 TPC 几何推导：4 TPC/GPC=2 PES，6 TPC/GPC=3 PES；保留 DEF/CP）；**不写任何 TPC shadow**。TPC 层在其后独立解析：`tpc_unlock`/`tpc_lock` 只对活动 GPC 和本层解析出的 GPC target mask 生效，显式 TPC 位置只能在已选中整 GPC 内选择（否则 `InvalidSelection` 零写）。**全部 OFF 真正解锁的标准配对**：`gpc_unlock = all-off` + `tpc_unlock = all-off`（等价显式 `gpc_unlock = GPCx` + `tpc_unlock = all-off`）；只给 `gpc_unlock` 不给 TPC 层时目标 GPC 零活 TPC → `GpcWithoutTpc` 回滚。每个实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 恒置 `topology_refresh_pending`：TU10x 走原厂签名复原 → PCIe FLR → post-FLR 复核 `EN_SW/STAT_GPC/OPT/CP/DEF/CTRL/STATUS_TPC/PES/GR_TOPO/RING_ENUM_GPC` + 最后活动 GPC `GR_GPC_UNIT`（接受 `0xbadf1200`，拒绝 `0xbadf2025`；跨失配不读）→ Pass 2（BME、FWSEC、Booter/V67、verify、SS0/SS1、原厂签名复原）→ ReBAR pair/Quadro 重放；TU11x 标准 clean post-Gen3 FLR 后复核，无需 Pass 2。复核/Pass 2 失败恢复全部 pre-edit GPC/PES/TPC shadow + 纠正 FLR 并返回失败。无需新 payload：TU10x 8 门 `all-gates` 12 写金标，TU11x 四门金标；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
+| `gpc_unlock` | 显式整 GPC 列表 `GPCx`，或 `all-off`；`+def`/`:def` 等后缀拒收；空值/裸键拒绝；显式 `GPCx` 与 `all-off` 可混写取并集 | `\tx-gpc-unlock.txt` | **整 GPC 层解锁（正式两段式路径，2026-12-30；GPC/TPC 两层正交）**：`GPCx` 目标必须在 `STATUS_OPT_GPC` 中为关闭态，否则 `InvalidSelection` 零写；`all-off` 在运行时自动选中所有 `STATUS_OPT_GPC` 关闭且 TPC 行不是全 DEF（至少一个健康 `[OFF]` TPC 可恢复）的整行屏蔽 GPC，全 DEF 整行保持关闭。GPC 层只清选中 GPC 的 `OPT_GPC_DISABLE 0x021350`/`OPT_GPC_DISABLE_CP 0x02122c`/`OPT_GPC_DEFECTIVE 0x0215c4`/`CTRL_OPT_GPC 0x02181c` 目标位及该 GPC 的 PES shadow（`OPT_PES_DISABLE 0x021690`/`OPT_PES_DISABLE_CP 0x021694`/`CTRL_OPT_PES_GPCx`，字段宽度按 TPC 几何推导：4 TPC/GPC=2 PES，6 TPC/GPC=3 PES；保留 DEF/CP）；**不写任何 TPC shadow**。TPC 层在其后独立解析：`tpc_unlock`/`tpc_lock` 只对活动 GPC 和本层解析出的 GPC target mask 生效，显式 TPC 位置只能在已选中整 GPC 内选择（否则 `InvalidSelection` 零写）。**全部 OFF 真正解锁的标准配对**：`gpc_unlock = all-off` + `tpc_unlock = all-off`（等价显式 `gpc_unlock = GPCx` + `tpc_unlock = all-off`）；只给 `gpc_unlock` 不给 TPC 层时目标 GPC 零活 TPC → `GpcWithoutTpc` 回滚。每个实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 恒置 `topology_refresh_pending`：TU10x 走原厂签名复原 → PCIe FLR → post-FLR 复核 `EN_SW/STAT_GPC/OPT/CP/DEF/CTRL/STATUS_TPC/PES/GR_TOPO/RING_ENUM_GPC` + 最后活动 GPC `GR_GPC_UNIT`（接受 `0xbadf1200`，拒绝 `0xbadf2025`；跨失配不读）→ Pass 2（BME、FWSEC、Booter/V67、verify、SS0/SS1、原厂签名复原）→ ReBAR 寄存器回写（CFG/CTL 或 XVE advertise/select，不重跑 ReBAR 流程）/ Quadro 重放；TU11x 标准 clean post-Gen3 FLR 后复核，无需 Pass 2。复核/Pass 2 失败恢复全部 pre-edit GPC/PES/TPC shadow + 纠正 FLR 并返回失败。无需新 payload：TU10x 8 门 `all-gates` 12 写金标，TU11x 四门金标；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
 | `ring_enum` | 命名 token 序列（最多 4 步）：`gpc3`/`gpc`（CMD3 `ENUMERATE_STATIONS` + BC_GRP_GPC，值 `0x43`）、`gpc3_notag`（`0x243`）、`all3`/`all`（`0x03`）、`start4`/`all4`/`start`（CMD4 `ENUMERATE_AND_START_RING`，`0x04`）、`gpc5`/`gpc_notag_start`（CMD5 + GPC，`0x45`）、`all5`（`0x05`）；空值/裸键/未知 token/重复 token 拒绝 | `\tx-ring-enum.txt` | **门控 PRI-ring 重枚举实验臂（2026-12-25）**：仅 Turing 且必须同时配置 `gpc_unlock`，否则 `RingUnsupported` 零写拒绝。在 GPC 影子编辑与 STATUS/活动数验证完成后执行：先轮询 `GR_TOPO 0x409604` / `RING_ENUM_GPC 0x120078` 是否已自动达到预期活动 GPC 数，达到则跳过所有命令（`ring_skipped_already`）；未达到则逐步写 `RING_COMMAND 0x12004c`，每步有界轮询 CMD bits[5:0] 自清（300×100µs），读回 START_RESULTS/INTR0/INTR1/枚举计数，并在命令完成后写 0 恢复 BC_GRP bits[9:6]；group-selector 读回不符即 `RingRejected`（host/PL0 写被 PLM/权限阻挡的判据），超时 `RingTimeout` 且不写 selector，中断/连通性故障 `RingFault` 且停止后续步骤、不自动 ACK、不重试；最终计数仍不符 `RingCountStale`。每一次命令/结果/PLM/`GPC_RS_MAP` 都进 loader 日志；不写 `FUSE_WDATA`/`CMD_WRITE`，不改 `RING_GLOBAL_CTL` 复位门（需另开 `RING_RESET_PLM 0x1200a0`）。`0x409604` 是 PGRAPH CTXCTL HUB `UNITS`（GPC_COUNT bits[4:0]/ROP_COUNT bits[20:16]），host 写被拒实测见 `docs/evidence/tu106-gen2-policy-probe/round3-clamp.txt`；payload/L3 直写已实测（2026-12-25 T10：14 写 payload 完成、8 门全开，但 `GR_TOPO`/`RING_ENUM_GPC` 读回仍 `0x08040005`/`5`，非权限问题，见 `docs/evidence/tu102-t10-gpc0-topology-1225/`） |
+| `ecc` | `sram` / `full` / `off` / `stock` | 无 marker（ini-only） | **Ampere GA10x 可选 ECC 覆写（2026-12-30 实验，默认 OFF）**：需自定义 GA10x all-AON 载荷已开 `FEAT_PLM_0 0x823800=0xffffffff`（默认 1 写金标不含）；主开关 `OPT_FEATURE_FUSES_OVERRIDE_DISABLE 0x8203f0` 非 0 时零写跳过。`sram` 写 `0x82380c=0x00989999` / `0x823810=0x00fffeff` / `0x82382c=0x0000000f`（17 个 SRAM ECC 位；排除 GA102/GA104M 实测 P0 锁频位 pair4 `R0[b25]`，无显存/带宽损失）；`full` 写 `0x82380c=0x00999999`（DRAM ECC 位）→ 1/16 带内 GDDR6/GDDR6X ECC（12 GiB→11.25 GiB、8 GiB→7.5 GiB），只在 POST-FLR、GFW DevInit 前 `LMR==0` 窗口武装（`GFW_BOOT=0x101`），错过窗口会因 `LMR/FBHUB/FBPA_CS` 不一致触发驱动 `kbusVerifyBar2_GM107: L2 evict failed`；`off`/`stock` 等价不设。写后逐位读回，不匹配恢复原值；仅易失（FLR/断电回 stock）。Turing 无 0x8238xx 簇直接忽略；GA102/GA104M 已实测，其它 GA10x die 未逐卡验证（`0x823810` pair 映射可能不同，先跑 `tools/bisect_ecc1_p0.py`）；**Ada 暂缓（默认 6 写载荷无法开 0x823800，待多级 FLR/容量方案）** |
+| `rebar_cap` | `off` / `false` / `0`；`1..=15` selector；或 2^n 尺寸 `128MB..=2048GB`（如 `32GB`、`256GB`） | 无 marker（ini-only） | **Ampere GA10x POST-FLR ReBAR 能力顶档扩容（2026-12-30 实验，默认 OFF）**：需 GA10x all-AON 载荷开 `XVE_ED0_PLM 0x088ed0=0xffffffff`（默认金标不含，自动零写跳过）；写 `XVE_CFG_DCC 0x088dcc`（bit31 EN + `[3:0]` selector），读回校验 `REBAR_CAP 0x088bbc` 覆盖目标档，不匹配恢复原值。GA102 实测 16 GiB (`0x0007fc00`)→256 GiB (`0x007ffc00`)，32 GiB boot 未测；Ada 6 写默认载荷无法开 `0x88ed0`，**Ada 暂缓**；Turing 无此 PLM |
+| `sriov` | 裸键/`true`/`on`=仅显露；`false`/`off`=关；`1..=16`=同时设 VF 数 | 无 marker（ini-only） | **Ampere GA10x POST-FLR SR-IOV/ARI 能力显露 + TotalVFs（2026-12-30 实验，默认 OFF）**：需 GA10x all-AON 载荷开 `XVE_D4_PLM 0x088fec`（清 `XVE_71C 0x08871c` bit0，`REBAR_HDR 0x088bb0`→`0xbcc`）与（设 VF 数时）`XVE_D0_PLM 0x088fe8`（写 `XVE_CE4 0x088ce4=N`）；校验 `SRIOV_HDR 0x088bcc` ID `0x0010` 与 `SRIOV_VFS 0x088bd8=(N<<16)\|N`，不匹配恢复原值。GA102 实测活 VF `0000:01:00.4`；stock Open-RM 620.85.02 `RMSetSriovMode=1` 在 GA102 有 NULL-deref（vGPU 需社区/闭源栈）。Turing 无 XVE D0/D4 PLM（`0xbadf5040`），Ada 6 写默认载荷不含该 PLM，**Ada 暂缓** |
 
-> **GA102 实验臂（30 系，2026-12-29，issue #169）**：loader 在 GA102（7 GPC × 6 TPC =
-> 42 TPC / 84 SM）上开放显式 `tpc_unlock` / `tpc_lock` 的 Row-0/1 re-sense 路线，但
-> **不支持自动模式与 `gpc_unlock`**（`all-off`/`all-off-def`/`GPCx` 会被零写拒绝）。
+> **GA10x 实验臂（30 系，2026-12-29 issue #169；2026-12-31 #482 扩 die map）**：loader 在消费级 GA10x 五 die 上开放显式 `tpc_unlock` / `tpc_lock` 的 Row-0/1 re-sense 路线——GA102 `0xB72`（7×6）、GA103 `0xB73`（6×5）、**GA104 `0xB74`（6×4）**、GA106 `0xB76`（3×5）、GA107 `0xB77`（2×5），共用 GA10x GPC0..6 DEF/CP 影子表（GA100 `0xB70` 仍不在路径）；仍**不支持自动模式与 `gpc_unlock`**（`all-off`/`all-off-def`/`GPCx` 会被零写拒绝）。stock `0x821058=1`/DSOV=1 下显式请求会停在 `ResenseBlocked`（零 host sense / 零目标写），SS/Quadro 不受影响；这是允许采样尝试的 fail-closed 探针，不是已打穿 SM 解锁。
 > 需要一份 GA102 六写自定义载荷：
 >
 > `falcgen synth --family ga102 --gate six --writes 0x00823804=0xffffffff,0x008200d8=0xffffffff,0x008200d0=0xffffffff,0x008200e0=0xffffffff,0x00821058=0x0,0x00820760=0x0 --out v67-ga102-four-plm.bin`
@@ -238,7 +253,7 @@ profile 专用）。
 > `DEBUGCTRL` bit5 + `FUSE_CTRL=3` Row-0/1 sense、恢复 960 个影子，随后读
 > `DISABLE_SW_OVERRIDE` (`0x820084`, DSOV)；DSOV 仍非 0 返回 `ResenseNoEffect` 且不写目标；
 > 只有 DSOV=0 才写 `EN_SW_OVERRIDE=1` 与目标 `OPT_TPC_GPC0_DISABLE` 并读回 STATUS 验证。
-> FLR 前后会打印全部 7 个 GPC 的 STATUS/CTRL/OPT 与 `OPTB_D0/D8/DC/E0`、`0x821058` 存活读回。
+> FLR 前后会打印该 die 全部 GPC（GA102 7 个，其余 2–6 个）的 STATUS/CTRL/OPT 与 `OPTB_D0/D8/DC/E0`、`0x821058` 存活读回。
 > `TPC-EDIT` 阶段另有**只读** resense 区域 PLM 扫描：`PLMSCAN FUSE range=0x00820000..0x008200fc`
 > 与 `PLMSCAN RESENSE range=0x00821000..0x008210fc`（各 64 字，逐字读回；命中
 > `plm_candidate` 时打印 `PLMSCAN <label> off=... value=...`，并汇总
