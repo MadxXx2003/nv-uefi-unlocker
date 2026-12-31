@@ -4866,6 +4866,35 @@ impl FbpRopEditReport {
     }
 }
 
+fn restore_fbp_rop_targets(
+    io: &mut impl CmpIo,
+    fbp_opt: u32,
+    rop_opt: u32,
+    fbp_ctrl: u32,
+    fbp_status: u32,
+    rop_status: u32,
+) -> bool {
+    io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
+    io.write32(FUSE_OPT_ROP_L2_DISABLE, rop_opt);
+    io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
+    for _ in 0..50 {
+        let fs = io.read32(FUSE_STATUS_OPT_FBP);
+        let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
+        if !bad(fs) && !bad(rs)
+            && (fs & 0x08) == (fbp_status & 0x08)
+            && (rs & 0x3) == (rop_status & 0x3)
+        {
+            break;
+        }
+        io.delay_us(100);
+    }
+    io.read32(FUSE_OPT_FBP_DISABLE) == fbp_opt
+        && io.read32(FUSE_OPT_ROP_L2_DISABLE) == rop_opt
+        && io.read32(FUSE_CTRL_OPT_FBP) == fbp_ctrl
+        && (io.read32(FUSE_STATUS_OPT_FBP) & 0x08) == (fbp_status & 0x08)
+        && (io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3) & 0x3) == (rop_status & 0x3)
+}
+
 fn execute_fbp_rop_edit(
     io: &mut impl CmpIo,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
@@ -5031,9 +5060,15 @@ fn execute_fbp_rop_edit(
     let fbpa_after = (io.read32(FUSE_OPT_FBPA_DISABLE_AUDIT),
                       io.read32(FUSE_STATUS_FBPA_AUDIT));
     if fbio_after != (fbio_opt, fbio_status) || fbpa_after != (fbpa_opt, fbpa_status) {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
+            return Err(FbpRopEditError::RollbackFailed);
+        }
         return Err(FbpRopEditError::AuditChanged);
     }
     if report.wdata != 0 {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
+            return Err(FbpRopEditError::RollbackFailed);
+        }
         return Err(FbpRopEditError::WdataNonZero);
     }
     if report.fbp_disable_after != want_fbp
@@ -5046,13 +5081,7 @@ fn execute_fbp_rop_edit(
     {
         // Best-effort restoration of all three touched shadows. The caller
         // treats any failure as a failed transaction and never retries.
-        io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
-        io.write32(FUSE_OPT_ROP_L2_DISABLE, rop_opt);
-        io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
-        if io.read32(FUSE_OPT_FBP_DISABLE) != fbp_opt
-            || io.read32(FUSE_OPT_ROP_L2_DISABLE) != rop_opt
-            || io.read32(FUSE_CTRL_OPT_FBP) != fbp_ctrl
-        {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
             return Err(FbpRopEditError::RollbackFailed);
         }
         return Err(FbpRopEditError::TargetStatus);
