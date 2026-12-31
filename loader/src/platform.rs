@@ -1473,7 +1473,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     let unrelated_untrusted = scan
         .bars
         .iter()
-        .filter(|b| !b.type_ok && !behind_bars.iter().any(|candidate| candidate.handle == b.handle && candidate.off_lo == b.off_lo))
+        .filter(|b| !b.type_ok && !behind_bars.iter().any(|candidate| candidate.seg == b.seg && candidate.bus == b.bus && candidate.dev == b.dev && candidate.fun == b.fun && candidate.off_lo == b.off_lo))
         .count();
     if unrelated_untrusted != 0 {
         info!(
