@@ -1247,10 +1247,10 @@ pub fn run_fbp_rop_edit(
         report.shadows_restored, report.shadow_restore_failed
     );
     info!(
-        "FBP-ROP-EDIT: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} (count={}) RING_ENUM_LTC={:#010x} (count={})",
+        "FBP-ROP-EDIT: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} RING_ENUM_LTC={:#010x} LTC_PER_FBP={} ACTIVE_FBP_MASK={:#x} ACTIVE_LTC_MASKS={:#x?}",
         report.gr_topo, report.rop_count, report.fbio_slots,
-        report.ring_enum_fbp, cf::ring_enum_count(report.ring_enum_fbp),
-        report.ring_enum_ltc, cf::ring_enum_count(report.ring_enum_ltc)
+        cf::ring_enum_count(report.ring_enum_fbp), cf::ring_enum_count(report.ring_enum_ltc),
+        report.ptop_ltc_per_fbp, report.active_fbp_mask, report.active_ltc_mask_by_fbp
     );
     info!(
         "FBP-ROP-EDIT: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
@@ -1333,10 +1333,10 @@ pub fn run_rop_l2_edit(
         report.shadows_restored, report.shadow_restore_failed
     );
     info!(
-        "ROP-L2-ONLY: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} (count={}) RING_ENUM_LTC={:#010x} (count={})",
+        "ROP-L2-ONLY: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} RING_ENUM_LTC={:#010x} LTC_PER_FBP={} ACTIVE_FBP_MASK={:#x} ACTIVE_LTC_MASKS={:#x?}",
         report.gr_topo, report.rop_count, report.fbio_slots,
-        report.ring_enum_fbp, cf::ring_enum_count(report.ring_enum_fbp),
-        report.ring_enum_ltc, cf::ring_enum_count(report.ring_enum_ltc)
+        cf::ring_enum_count(report.ring_enum_fbp), cf::ring_enum_count(report.ring_enum_ltc),
+        report.ptop_ltc_per_fbp, report.active_fbp_mask, report.active_ltc_mask_by_fbp
     );
     info!(
         "ROP-L2-ONLY: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
