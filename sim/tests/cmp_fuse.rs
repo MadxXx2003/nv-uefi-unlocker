@@ -2074,6 +2074,7 @@ fn fbp_rop_experiments_are_read_only_and_fail_closed() {
     let mut hw = FakeTpcEdit::tu106();
     hw.mmio.insert(cf::GR_TOPO_STATUS, 0x0603_0003);
     hw.mmio.insert(cf::RING_ENUM_FBP, 3);
+    hw.mmio.insert(cf::RING_ENUM_LTC, 6);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE, 0x08);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DEFECTIVE, 0);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE_CP, 0);
@@ -2100,6 +2101,7 @@ fn fbp_rop_experiments_are_read_only_and_fail_closed() {
     assert_eq!(fbp.rop_count, 3);
     assert_eq!(fbp.fbio_slots, 6);
     assert_eq!(fbp.ring_enum_fbp, 3);
+    assert_eq!(fbp.ring_enum_ltc, 6);
     assert_eq!(fbp.rop_status_by_fbp, [0, 0, 0, 3]);
     assert!(hw.writes.is_empty(), "FBP/ROP audit must issue zero MMIO writes");
 
