@@ -9,7 +9,8 @@ mod pci_cap_core;
 
 use pci_cap_core::{
     find_cap, is_sbr_sibling, pcie_cap_info, pcie_cap_v2_info_unchecked_status, pcie_is_root_port,
-    sbr_sibling_detached, PcieCapInfo, SiblingDisconnectStatus, CAP_ID_PCIE, CAP_ID_PM,
+    sbr_sibling_detached, placement_bar_maps_trusted, PcieCapInfo, SiblingDisconnectStatus,
+    CAP_ID_PCIE, CAP_ID_PM,
 };
 use std::collections::BTreeMap;
 
@@ -161,4 +162,19 @@ fn sbr_sibling_detach_gate_uses_disconnect_controller_result() {
 
     // A real DisconnectController error still fails closed.
     assert!(!sbr_sibling_detached(SiblingDisconnectStatus::Error));
+}
+
+
+#[test]
+fn unrelated_bar_bookkeeping_mismatch_does_not_veto_target_placement() {
+    // The first tuple is an unrelated endpoint: even a mismatch there
+    // must not veto this GPU's placement transaction.
+    assert!(placement_bar_maps_trusted([(false, false), (true, true)]));
+
+    // A mismatch on a BAR inside the target parent's relocation scope
+    // remains fail-closed because Stage B may write its config register.
+    assert!(!placement_bar_maps_trusted([(true, false), (true, true)]));
+
+    // No relocation candidates is vacuously trusted.
+    assert!(placement_bar_maps_trusted([]));
 }
