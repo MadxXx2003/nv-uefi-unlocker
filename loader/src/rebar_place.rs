@@ -857,6 +857,117 @@ fn rollback_after_commit(
 }
 
 type GcdDescribe = unsafe extern "efiapi" fn(u64, *mut GcdDescriptor) -> Status;
+type GcdAllocate = unsafe extern "efiapi" fn(
+    u32, u32, u64, u64, *mut u64, uefi::Handle, uefi::Handle,
+) -> Status;
+type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
+
+const BAR1RESIZE_GPU_BASE: u64 = 0x0000_0041_fe00_0000;
+const BAR1RESIZE_GPU_BAR3_SIZE: u64 = 0x0200_0000;
+const BAR1RESIZE_GPU_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
+const BAR1RESIZE_GPU_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
+const BAR1RESIZE_GPU_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
+
+/// The known-good ZBook G6 / Quadro RTX 3000 layout is a LAST-RESORT
+/// fallback, never an unconditional address assignment. Require the exact
+/// GPU/root-port identities, a host-decode pool containing the whole range,
+/// and a currently-free GCD MMIO descriptor before the planner may use it.
+fn known_bar1resize_window(
+    gpu: &crate::tx::TxGpu,
+    g: &FoundGpu,
+    scan: &crate::platform::PlacementScan,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    crs_ceiling: Option<Window>,
+    demand: u64,
+) -> Option<Window> {
+    if demand != BAR1RESIZE_GPU_BAR1_SIZE
+        || g.device_id != 0x1f36
+        || (g.seg, g.bus, g.dev, g.fun) != (0, 1, 0, 0)
+        || scan.chain.len() != 1
+        || protos.is_empty()
+    {
+        return None;
+    }
+    let root = pci_at(protos, 0);
+    if root.get_location() != Some((0, 0, 1, 0))
+        || root.config_read_u16(0x00) != 0x8086
+        || root.config_read_u16(0x02) != 0x1901
+        || gpu.pci.config_read_u16(0x00) != 0x10de
+        || gpu.pci.config_read_u16(0x02) != 0x1f36
+    {
+        return None;
+    }
+
+    let window = Window::from_start_len(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE)?;
+    let host_decodes_it = scan.host_pools.iter().any(|p| p.contains_window(&window))
+        || crs_ceiling.is_some_and(|p| p.contains_window(&window));
+    if !host_decodes_it {
+        info!(
+            "REBAR-PLACE: known-layout fallback unavailable - host decode does not contain {:?}",
+            window
+        );
+        return None;
+    }
+    let Some((_, free)) = gcd_free_at(window.start) else {
+        info!("REBAR-PLACE: known-layout fallback unavailable - no free GCD MMIO descriptor at {:#x}", window.start);
+        return None;
+    };
+    if !free.contains_window(&window) {
+        info!(
+            "REBAR-PLACE: known-layout fallback unavailable - GCD free range {:?} does not contain {:?}",
+            free, window
+        );
+        return None;
+    }
+    Some(window)
+}
+
+/// Reserve the fallback window at its exact base in GCD before touching PCI
+/// configuration. AllocateAddress=2, MemoryMappedIo=1, 32 MiB alignment.
+/// The reservation is retained after a successful XVE pair and released on
+/// every verified rollback path.
+fn gcd_reserve_exact(base: u64, length: u64, device: uefi::Handle) -> bool {
+    let Some((allocate, free)) = gcd_allocate_services() else {
+        info!("REBAR-PLACE: REFUSED - DXE GCD allocate/free services unavailable; zero PCI writes");
+        return false;
+    };
+    let mut actual = base;
+    // SAFETY: the DXE Services table was signature/size checked by
+    // gcd_allocate_services; arguments follow EFI_DXE_SERVICES.
+    let status = unsafe {
+        allocate(2, 1, 25, length, &mut actual, boot::image_handle(), device)
+    };
+    if status != Status::SUCCESS || actual != base {
+        info!(
+            "REBAR-PLACE: REFUSED - GCD exact reservation {base:#x}+{length:#x} failed: {status:?}, returned {actual:#x}; zero PCI writes"
+        );
+        if status == Status::SUCCESS {
+            // SAFETY: same validated DXE Services table; undo unexpected allocation.
+            let free_status = unsafe { free(actual, length) };
+            if free_status != Status::SUCCESS {
+                info!("REBAR-PLACE: CRITICAL - could not release unexpected GCD allocation {actual:#x}+{length:#x}: {free_status:?}");
+                halt_unrecoverable();
+            }
+        }
+        return false;
+    }
+    info!("REBAR-PLACE: GCD exact reservation PASS base={base:#x} length={length:#x}");
+    true
+}
+
+fn gcd_release_exact(base: u64, length: u64) {
+    let Some((_, free)) = gcd_allocate_services() else {
+        info!("REBAR-PLACE: CRITICAL - GCD free service disappeared while releasing fallback reservation");
+        halt_unrecoverable();
+    };
+    // SAFETY: same validated DXE Services table; releases our exact allocation.
+    let status = unsafe { free(base, length) };
+    if status != Status::SUCCESS {
+        info!("REBAR-PLACE: CRITICAL - GCD fallback reservation release failed: {status:?}; halting");
+        halt_unrecoverable();
+    }
+    info!("REBAR-PLACE: GCD fallback reservation released after verified rollback");
+}
 
 /// Prefix of PI `EFI_DXE_SERVICES` through `GetMemorySpaceDescriptor`.
 /// Only the read-only `describe` slot is called; the other slots stay
@@ -865,8 +976,8 @@ type GcdDescribe = unsafe extern "efiapi" fn(u64, *mut GcdDescriptor) -> Status;
 struct DxeServicesPrefix {
     header: Header,
     _add_memory_space: usize,
-    _allocate_memory_space: usize,
-    _free_memory_space: usize,
+    allocate: Option<GcdAllocate>,
+    free: Option<GcdFree>,
     _remove_memory_space: usize,
     describe: Option<GcdDescribe>,
 }
@@ -898,6 +1009,28 @@ fn gcd_describe_service() -> Option<GcdDescribe> {
         // copy only the optional function pointer out.
         let table = unsafe { &*address.cast::<DxeServicesPrefix>() };
         table.describe
+    })
+}
+
+fn gcd_allocate_services() -> Option<(GcdAllocate, GcdFree)> {
+    system::with_config_table(|tables| {
+        let entry = tables
+            .iter()
+            .find(|entry| entry.guid == ConfigTableEntry::DXE_SERVICES_GUID)?;
+        let address = entry.address;
+        if address.is_null() || !address.cast::<DxeServicesPrefix>().is_aligned() {
+            return None;
+        }
+        // SAFETY: validate the common header before reading DXE Services slots.
+        let header = unsafe { &*address.cast::<Header>() };
+        if header.signature != u64::from_le_bytes(*b"DXE_SERV")
+            || (header.size as usize) < mem::size_of::<DxeServicesPrefix>()
+        {
+            return None;
+        }
+        // SAFETY: the validated prefix contains the Allocate/Free slots.
+        let table = unsafe { &*address.cast::<DxeServicesPrefix>() };
+        Some((table.allocate?, table.free?))
     })
 }
 
@@ -945,6 +1078,7 @@ pub(crate) fn run_arm<F>(
     size_idx: u8,
     adv_field: u8,
     mode: txini::RebarRealloc,
+    bar1resize: bool,
     pair: F,
 ) -> ArmResult
 where
@@ -1309,6 +1443,56 @@ where
         &scan.avoid,
         &reloc_windows,
     );
+    let mut fixed_layout_fallback = false;
+    if placement.is_none() && bar1resize {
+        if let Some(fallback_window) =
+            known_bar1resize_window(gpu, g, &scan, &protos, crs_ceiling, demand)
+        {
+            let fallback = plan_placement_chain(
+                bar1,
+                demand,
+                &chain_windows,
+                &scan.used,
+                Some(fallback_window),
+                &scan.avoid,
+                &reloc_windows,
+            );
+            let exact = match &fallback {
+                Some(ChainPlacement::Expand(p)) => {
+                    let target_bar3 = scan.behind_bars.iter().find(|b| {
+                        (b.seg, b.bus, b.dev, b.fun) == (g.seg, g.bus, g.dev, g.fun)
+                            && b.off_lo == 0x1c
+                            && b.win.len() == BAR1RESIZE_GPU_BAR3_SIZE
+                    });
+                    let bar3_landed = target_bar3.is_some_and(|b| {
+                        b.win.start == BAR1RESIZE_GPU_BASE
+                            || p.reloc.iter().any(|(old, new)| *old == b.win && *new == BAR1RESIZE_GPU_BASE)
+                    });
+                    p.base == BAR1RESIZE_GPU_BAR1_BASE
+                        && p.levels.len() == 1
+                        && p.levels[0].new == fallback_window
+                        && bar3_landed
+                }
+                _ => false,
+            };
+            if exact {
+                info!(
+                    "REBAR-PLACE: using validated ZBook G6 fallback layout BAR3 {:#x}+{:#x}, BAR1 {:#x}+{:#x}, bridge {:?}",
+                    BAR1RESIZE_GPU_BASE,
+                    BAR1RESIZE_GPU_BAR3_SIZE,
+                    BAR1RESIZE_GPU_BAR1_BASE,
+                    BAR1RESIZE_GPU_BAR1_SIZE,
+                    fallback_window
+                );
+                placement = fallback;
+                fixed_layout_fallback = true;
+            } else {
+                info!(
+                    "REBAR-PLACE: known-layout fallback refused - planner could not reproduce exact BAR3/BAR1/bridge geometry; zero writes"
+                );
+            }
+        }
+    }
     if placement.is_none() && gcd_active {
         if let Some(fb) = fallback_ceiling {
             let retry = plan_placement_chain(
@@ -1656,15 +1840,40 @@ where
                 }
             }
             let bridges_changed = levels.iter().any(|l| l.changed);
+            let fallback_reserved = if fixed_layout_fallback {
+                if !gcd_reserve_exact(
+                    BAR1RESIZE_GPU_BASE,
+                    BAR1RESIZE_GPU_WINDOW_SIZE,
+                    scan.chain[0].handle,
+                ) {
+                    return refused();
+                }
+                true
+            } else {
+                false
+            };
             match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
-                Err(DanceFail::ZeroWrite) => refused(),
-                Err(DanceFail::RolledBack) => ArmResult {
-                    outcome: Outcome::RolledBack,
-                    pair: None,
-                },
+                Err(DanceFail::ZeroWrite) => {
+                    if fallback_reserved {
+                        gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                    }
+                    refused()
+                }
+                Err(DanceFail::RolledBack) => {
+                    if fallback_reserved {
+                        gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                    }
+                    ArmResult {
+                        outcome: Outcome::RolledBack,
+                        pair: None,
+                    }
+                }
                 Ok(saved) => {
                     if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                        if fallback_reserved {
+                            gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                        }
                         return ArmResult {
                             outcome: Outcome::RolledBack,
                             pair: None,
@@ -1681,6 +1890,9 @@ where
                         },
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                            if fallback_reserved {
+                                gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
+                            }
                             ArmResult {
                                 outcome: Outcome::RolledBack,
                                 pair: Some(Err(e)),
