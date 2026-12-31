@@ -494,7 +494,8 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
-/// True when the fixed NVIDIA VSEC BAR1/BAR3 layout path is explicitly selected.
+/// True when the XVE-backed BAR1 placement path is explicitly selected; its
+/// known ZBook layout is only a validated last-resort fallback.
 #[cfg(feature = "diag")]
 pub fn bar1resize() -> bool {
     ini().is_some_and(|r| r.bar1resize)
