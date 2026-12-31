@@ -1448,3 +1448,29 @@ STATE CTRL_WR_SECURE=0x00000000 CRC=0xbadf5040 EFP=0xbadf5040 DFP=0xbadf5040 DSO
 PLM / secure-only / 寄存器不存在三种解释。
 
 **实测结果（2026-12-30，H 盘 19 写载荷 + loader `ceca11d6…`）：写入 0x210d0 触发 booter abort，登录界面硬挂死。** 07:39/07:40/07:41 三次 boot 全部：`BOOTER-DIRECT: halted, mailbox0=0x15 mailbox1=0x1`、`POST-BOOT: SEC2 MAILBOX0=0x00000015 WPR2_HI=0x1ffee00`、`HANDOFF-OUT ... wpr2_lo=0x01fec000 wpr2_hi=0x1ffee00`；07:38 上一版 18 写（FNV `0xa231ef61`，无 0x210d0）为干净 `mailbox0=0x0 / WPR2_HI=0x0 / wpr2_lo=0x1ffffe00`。`PLMCAND_TARGET 0x210d0_after_payload=0xbadf5040` 仍不可读；`release/RELEASE-NOTES-2.3.0-rc-ampere-diag.md` 的 deliberately-excluded 明确列出 `0x210c0..0x210d0` 有已知 abort 风险（booter mailbox error 0x15）。结论：0x210d0 不是可用 PLM 门，停止写它；H 盘已恢复金标 all-gates 载荷并移除 probe marker。证据：[tu106-wdata-19write-mailbox15-1230](evidence/tu106-wdata-19write-mailbox15-1230/README.md)。
+
+
+## 15. TU106 FBP / FBPA / FBIO / ROP-L2: fail-closed audit (2027-01-01)
+
+The earlier marker-driven FBP3 + ROP/L2-slice3 experiment is **not an unlock path** and is now disabled before any target write. The ROP/L2-only marker is disabled for the same reason.
+
+The relevant RTX 2060 Mobile capture reports this candidate state:
+
+| Layer | OPT disable | DEFECTIVE | CP | Effective STATUS |
+|---|---:|---:|---:|---:|
+| FBP | `0x08` | `0x00` | `0x00` | `0xf8` |
+| FBPA | `0x08` | `0x00` | not established | `0x08` |
+| FBIO | `0x08` | `0x00` | not established | `0x08` |
+| ROP/L2 | `0xc0` | `0x00` | `0x00` | per-FBP status word 3 = `0x3` |
+
+The previous implementation cleared FBP bit 3 and ROP/L2 bits 6–7 (or only the ROP/L2 bits in ROP-only mode), while deliberately leaving FBPA and FBIO unchanged. That is an incomplete memory-partition transition: enabling the ROP/L2 portion while its parent FBP/FBPA/FBIO paths remain disabled can leave the display and memory subsystem with an inconsistent topology. The observed black-screen/backlight failure is consistent with this, though it does not yet prove which write is the immediate trigger.
+
+**Do not infer physical slot indices from the ring count alone.** The sample reports `RING_ENUM_FBP=3`, but that is the number of enumerated stations, not necessarily the maximum physical FBP index. The TU104 cold-value capture demonstrates disabled physical FBP slots above the active count. Likewise, `GR_TOPO=0x06030003` decodes to 3 ROP partitions and 6 FBIO slots; it does not by itself prove whether candidate FBP3 is physically wired or merely SKU-disabled.
+
+The current code therefore refuses all FBP/ROP target writes and records a read-only audit instead:
+- `GR_TOPO` (ROP count and FBIO slots), `RING_ENUM_FBP`, and `RING_ENUM_LTC`;
+- FBP OPT/DEFECTIVE/CP/CTRL/STATUS;
+- FBPA and FBIO OPT/STATUS;
+- global ROP/L2 OPT/DEFECTIVE/CP and all four available `STATUS_OPT_ROP_L2_FBP` words.
+
+A real unlock needs a proven, coordinated path for all affected memory layers, their CTRL/commit semantics, and a reset/DevInit sequence that makes `GR_TOPO`, `RING_ENUM_FBP`, and `RING_ENUM_LTC` agree with the new topology before Windows is started. No such TU106 sequence is currently validated. The markers now stop before Row-0/1 sense and before any target write; the simulation test asserts zero MMIO writes. Remove both markers for an ordinary transaction.
