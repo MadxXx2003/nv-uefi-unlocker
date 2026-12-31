@@ -365,7 +365,7 @@ profile 专用）。
 
 ## 故意不进 ini 的（台架/消融旋钮，marker-only）
 
-- `tx-fbp-rop-unlock.txt` — experimental TU106-only FBP3 + ROP/L2 slice3 volatile shadow edit; requires the TU10x all-gates payload. FBIO and FBPA are audit-only/read-only. No `FUSE_WDATA`, `CMD_WRITE`, or OTP programming.
+- `tx-fbp-rop-unlock.txt` and `tx-rop-l2-only.txt` — **temporarily fail-closed, read-only audits**. The previous experiment enabled FBP/ROP layers while leaving the matching FBPA/FBIO disable layers untouched and did not verify post-DevInit `GR_TOPO` / `RING_ENUM_FBP`. The markers now collect the topology and per-FBP status words, then refuse before Row-0/1 sense or any target write. Do not use them as unlock arms; remove both markers for a normal TX boot. No `FUSE_WDATA`, `CMD_WRITE`, or OTP programming.
 
 `tx-no-canary.txt`、`tx-ptimer-seed.txt`、`tx-no-gsp-halt-gate.txt`、
 `tx-no-pm-preflight.txt`、`tx-no-flr.txt`、`tx-force-flr.txt`、`tx-gpc-sbr-test.txt`、`tu10x-no-ss.txt`、
