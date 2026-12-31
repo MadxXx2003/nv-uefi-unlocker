@@ -43,7 +43,7 @@ use core::mem;
 use log::info;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::table::cfg::ConfigTableEntry;
-use uefi::{system, Status};
+use uefi::{system, Identify, ResultExt, Status};
 use uefi_raw::table::Header;
 
 use crate::pci::{FoundGpu, PciIo};
