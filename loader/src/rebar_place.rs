@@ -41,7 +41,7 @@
 use alloc::vec::Vec;
 use core::mem;
 use log::info;
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{system, Status};
 use uefi_raw::table::Header;
@@ -146,6 +146,106 @@ struct Saved {
     /// (spec, saved BAR low dword, saved BAR high dword, saved command
     /// when `owns_cmd`).
     sib: Vec<(SibSpec, u32, u32, Option<u16>)>,
+}
+
+
+#[derive(Clone, Copy)]
+struct CompanionHandle {
+    handle: uefi::Handle,
+    loc: (usize, usize, usize, usize),
+}
+
+struct CompanionState {
+    handle: uefi::Handle,
+    disconnected: bool,
+    command: u16,
+}
+
+fn find_bar1resize_companions(g: &FoundGpu) -> Option<[CompanionHandle; 2]> {
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)).ok()?;
+    let mut found: [Option<CompanionHandle>; 2] = [None, None];
+    for handle in handles.iter().copied() {
+        let Some(pci) = open_proto(handle) else { continue };
+        let Some(loc) = pci.get_location() else { continue };
+        if loc.0 != g.seg || loc.1 != g.bus || loc.2 != g.dev || !(loc.3 == 2 || loc.3 == 3) {
+            continue;
+        }
+        let id = pci.config_read_u32(0x00);
+        let expected = if loc.3 == 2 { 0x1ada } else { 0x1adb };
+        if id as u16 != 0x10de || (id >> 16) as u16 != expected {
+            return None;
+        }
+        let slot = if loc.3 == 2 { 0 } else { 1 };
+        found[slot] = Some(CompanionHandle { handle, loc });
+    }
+    Some([found[0]?, found[1]?])
+}
+
+/// Disconnect NVIDIA USB-C companion drivers, then leave their PCI command
+/// decode and bus mastering disabled. They are reconnected only on rollback.
+fn quiesce_bar1resize_companions(
+    companions: &[CompanionHandle; 2],
+) -> Option<(Vec<uefi::boot::ScopedProtocol<PciIo>>, Vec<CompanionState>)> {
+    let mut states = Vec::with_capacity(2);
+    for c in companions {
+        let status = boot::disconnect_controller(c.handle, None, None);
+        let disconnected = status.is_ok();
+        if !disconnected && status.status() != Status::NOT_FOUND {
+            restore_bar1resize_companions(&[], &states);
+            return None;
+        }
+        states.push(CompanionState { handle: c.handle, disconnected, command: 0 });
+    }
+
+    let mut protos = Vec::with_capacity(2);
+    for (i, c) in companions.iter().enumerate() {
+        let Some(pci) = open_proto(c.handle) else {
+            restore_bar1resize_companions(&protos, &states);
+            return None;
+        };
+        let Some(loc) = pci.get_location() else {
+            restore_bar1resize_companions(&protos, &states);
+            return None;
+        };
+        let id = pci.config_read_u32(0x00);
+        let expected = if c.loc.3 == 2 { 0x1ada } else { 0x1adb };
+        if loc != c.loc || id as u16 != 0x10de || (id >> 16) as u16 != expected {
+            restore_bar1resize_companions(&protos, &states);
+            return None;
+        }
+        let command = pci.config_read_u16(0x04);
+        states[i].command = command;
+        pci.cfg_write_u16(0x04, command & !0x0007);
+        if pci.config_read_u16(0x04) & 0x0007 != 0 {
+            restore_bar1resize_companions(&protos, &states);
+            return None;
+        }
+        protos.push(pci);
+    }
+    Some((protos, states))
+}
+
+fn restore_bar1resize_companions(
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    states: &[CompanionState],
+) {
+    for (i, pci) in protos.iter().enumerate() {
+        if let Some(state) = states.get(i) {
+            pci.cfg_write_u16(0x04, state.command);
+            let rb = pci.config_read_u16(0x04);
+            if rb != state.command {
+                info!("REBAR-PLACE: WARNING - companion command rollback mismatch {rb:#06x} != {:#06x}", state.command);
+            }
+        }
+    }
+    drop(protos);
+    for state in states.iter().rev() {
+        if state.disconnected {
+            if let Err(e) = boot::connect_controller(state.handle, &[], None, true) {
+                info!("REBAR-PLACE: WARNING - companion reconnect failed: {e:?}");
+            }
+        }
+    }
 }
 
 fn pci_at<'a>(protos: &'a [uefi::boot::ScopedProtocol<PciIo>], idx: usize) -> &'a PciIo {
@@ -1143,7 +1243,16 @@ where
         .map(|(_, _, len, _)| len)
         .unwrap_or(0);
     let bar1 = Window::from_start_len(base_now, len_now.max(1));
-    let scan = crate::platform::placement_scan(g, bar1);
+    let mut scan = crate::platform::placement_scan(g, bar1);
+    let bar1resize_companions = if bar1resize {
+        let Some(companions) = find_bar1resize_companions(g) else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - NVIDIA xHCI .2 / UCSI .3 identities not found; zero writes");
+            return refused();
+        };
+        scan.behind_bars.retain(|b| !companions.iter().any(|c| c.loc == (b.seg, b.bus, b.dev, b.fun)));
+        scan.bar_map_trusted = scan.behind_bars.iter().all(|b| b.type_ok);
+        Some(companions)
+    } else { None };
     let pool = crate::platform::effective_pool(&scan.chain);
     if !scan.bar_map_trusted {
         info!(
@@ -1726,13 +1835,16 @@ where
                     }
                     let pair_res = pair();
                     match pair_res {
-                        Ok(()) => ArmResult {
+                        Ok(()) => {
+                            if bar1resize { info!("REBAR-PLACE: NVIDIA xHCI .2 and UCSI .3 remain disconnected with IO/MEM/BME disabled for Windows re-enumeration"); }
+                            drop(companion_protos);
+                            ArmResult {
                             outcome: Outcome::Placed {
                                 base,
                                 expanded: false,
                             },
                             pair: Some(Ok(())),
-                        },
+                        }},
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, false);
                             ArmResult {
@@ -1942,14 +2054,27 @@ where
             } else {
                 None
             };
+            let mut companion_protos = Vec::new();
+            let mut companion_states = Vec::new();
+            if let Some(companions) = bar1resize_companions.as_ref() {
+                let Some((opened, states)) = quiesce_bar1resize_companions(companions) else {
+                    if let Some((base, length)) = gcd_reservation { gcd_release_exact(base, length); }
+                    info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - could not disconnect/quiesce NVIDIA xHCI/UCSI companions; zero placement writes");
+                    return refused();
+                };
+                companion_protos = opened;
+                companion_states = states;
+            }
             match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
                 Err(DanceFail::ZeroWrite) => {
+                    restore_bar1resize_companions(&companion_protos, &companion_states);
                     if let Some((base, length)) = gcd_reservation {
                         gcd_release_exact(base, length);
                     }
                     refused()
                 }
                 Err(DanceFail::RolledBack) => {
+                    restore_bar1resize_companions(&companion_protos, &companion_states);
                     if let Some((base, length)) = gcd_reservation {
                         gcd_release_exact(base, length);
                     }
@@ -1961,6 +2086,7 @@ where
                 Ok(saved) => {
                     if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                        restore_bar1resize_companions(&companion_protos, &companion_states);
                         if let Some((base, length)) = gcd_reservation {
                             gcd_release_exact(base, length);
                         }
@@ -1980,6 +2106,7 @@ where
                         },
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                            restore_bar1resize_companions(&companion_protos, &companion_states);
                             if let Some((base, length)) = gcd_reservation {
                                 gcd_release_exact(base, length);
                             }
