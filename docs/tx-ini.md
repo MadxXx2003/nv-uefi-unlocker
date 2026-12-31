@@ -350,6 +350,8 @@ profile 专用）。
 
 ## 故意不进 ini 的（台架/消融旋钮，marker-only）
 
+- `tx-fbp-rop-unlock.txt` — experimental TU106-only FBP3 + ROP/L2 slice3 volatile shadow edit; requires the TU10x all-gates payload. FBIO and FBPA are audit-only/read-only. No `FUSE_WDATA`, `CMD_WRITE`, or OTP programming.
+
 `tx-no-canary.txt`、`tx-ptimer-seed.txt`、`tx-no-gsp-halt-gate.txt`、
 `tx-no-pm-preflight.txt`、`tx-no-flr.txt`、`tx-force-flr.txt`、`tx-gpc-sbr-test.txt`、`tu10x-no-ss.txt`、
 `tx-revive-dead-slot.txt`、`tx-revive-force-sbr.txt`、
