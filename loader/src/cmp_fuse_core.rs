@@ -4969,6 +4969,7 @@ fn execute_fbp_rop_edit(
     report.active_fbp_mask = fbp_active_mask(fbp_status, ring_enum_count(report.ring_enum_fbp));
     // Keep the legacy scalar diagnostic explicitly tied to physical FBP3;
     // it is not a generic ROP/L2 status for the active GPU.
+    let rop_status = report.rop_status_by_fbp[3];
 
     // FBIO/FBPA are deliberately captured as part of the same partition
     // state. They must not be treated as unrelated audit-only resources.
