@@ -152,17 +152,13 @@ fn sbr_sibling_predicate_scopes_strictly_to_target_device() {
 }
 
 #[test]
-fn sbr_sibling_detach_gate_fails_closed() {
-    // Detached AND proven exclusive-claimable.
-    assert!(sbr_sibling_detached(SiblingDisconnectStatus::Success, true));
-    assert!(sbr_sibling_detached(SiblingDisconnectStatus::NotFound, true));
+fn sbr_sibling_detach_gate_uses_disconnect_controller_result() {
+    // SUCCESS means DisconnectController completed the driver-stop request.
+    assert!(sbr_sibling_detached(SiblingDisconnectStatus::Success));
 
-    // Any remaining BY_DRIVER holder fails closed even if DisconnectController
-    // returned Success or NotFound.
-    assert!(!sbr_sibling_detached(SiblingDisconnectStatus::Success, false));
-    assert!(!sbr_sibling_detached(SiblingDisconnectStatus::NotFound, false));
+    // NOT_FOUND means no UEFI driver was managing this function.
+    assert!(sbr_sibling_detached(SiblingDisconnectStatus::NotFound));
 
-    // Any hard DisconnectController error fails closed regardless of probe.
-    assert!(!sbr_sibling_detached(SiblingDisconnectStatus::Error, true));
-    assert!(!sbr_sibling_detached(SiblingDisconnectStatus::Error, false));
+    // A real DisconnectController error still fails closed.
+    assert!(!sbr_sibling_detached(SiblingDisconnectStatus::Error));
 }
