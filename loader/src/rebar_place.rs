@@ -1486,6 +1486,11 @@ where
                 );
                 placement = fallback;
                 fixed_layout_fallback = true;
+                // This exact fallback was independently checked against
+                // both host decode and the free GCD descriptor above; do
+                // not apply the earlier, broader GCD candidate constraint.
+                gcd_active = false;
+                fallback_ceiling = None;
             } else {
                 info!(
                     "REBAR-PLACE: known-layout fallback refused - planner could not reproduce exact BAR3/BAR1/bridge geometry; zero writes"
