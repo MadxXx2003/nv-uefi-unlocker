@@ -1470,6 +1470,16 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         .copied()
         .collect();
     let bar_map_trusted = behind_bars.iter().all(|b| b.type_ok);
+    let unrelated_untrusted = scan
+        .bars
+        .iter()
+        .filter(|b| !b.type_ok && !behind_bars.iter().any(|candidate| candidate.handle == b.handle && candidate.off_lo == b.off_lo))
+        .count();
+    if unrelated_untrusted != 0 {
+        info!(
+            "PLATFORM-SCAN: ignored {unrelated_untrusted} untrusted BAR bookkeeping entry/entries outside GPU parent descendants; not eligible for this BAR1 relocation"
+        );
+    }
     if let Some(bad) = behind_bars.iter().find(|b| !b.type_ok) {
         info!(
             "PLATFORM-SCAN: untrusted BAR map belongs to target-parent descendant {:02x}:{:02x}.{} cfg_off={:#x}; Stage B will refuse",
