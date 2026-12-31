@@ -61,7 +61,7 @@ macro_rules! detail_log {
     };
 }
 use reswin::map::Window;
-use reswin::plan::{bar_base_fits_width, plan_placement_chain, ChainPlacement};
+use reswin::plan::{bar_base_fits_width, plan_placement_chain, ChainPlan, ChainPlacement, LevelPlan};
 use reswin::{aperture_from_idx, top_idx_from_adv};
 
 /// Outcome of the placement arm; the caller decides what flows on.
@@ -863,6 +863,8 @@ type GcdAllocate = unsafe extern "efiapi" fn(
 type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
 
 const BAR1RESIZE_BAR3_BASE: u64 = 0x0000_0041_fe00_0000;
+const BAR1RESIZE_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
+const BAR1RESIZE_BAR3_SIZE: u64 = 0x0000_0000_0200_0000;
 const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
 const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
@@ -1433,57 +1435,119 @@ where
     );
 
     let reloc_windows: Vec<Window> = scan.behind_bars.iter().map(|b| b.win).collect();
-    let mut placement = plan_placement_chain(
-        bar1,
-        demand,
-        &chain_windows,
-        &scan.used,
-        ceiling,
-        &scan.avoid,
-        &reloc_windows,
-    );
-    let mut fixed_layout_fallback = false;
-    if placement.is_none() && bar1resize && pinned.is_none() {
-        if let Some(fallback_window) =
+    let (mut placement, mut fixed_layout_fallback) = if bar1resize {
+        // Dedicated BAR1-resize mode is deliberately NOT a planner mode.
+        // Use the operator's fixed ZBook G6 layout verbatim; do not call
+        // plan_placement_chain() or allow it to choose alternate addresses.
+        let Some(fixed_window) =
             known_bar1resize_window(gpu, g, &scan, &protos, crs_ceiling, demand)
+        else {
+            info!(
+                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected layout is not host-decode/GCD-backed; planner bypassed, zero writes"
+            );
+            return refused();
+        };
+        let Some(old_parent) = scan.chain.first().and_then(|b| b.prefetch) else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - immediate parent has no live prefetchable window; planner bypassed, zero writes");
+            return refused();
+        };
+        let Some(bar1_target) =
+            Window::from_start_len(BAR1RESIZE_BAR1_BASE, BAR1RESIZE_BAR1_SIZE)
+        else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - configured BAR1 range overflows; planner bypassed, zero writes");
+            return refused();
+        };
+        let Some(bar3_target) =
+            Window::from_start_len(BAR1RESIZE_BAR3_BASE, BAR1RESIZE_BAR3_SIZE)
+        else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - configured BAR3 range overflows; planner bypassed, zero writes");
+            return refused();
+        };
+        if scan.chain.len() != 1
+            || fixed_window != Window::from_start_len(
+                BAR1RESIZE_BAR3_BASE,
+                BAR1RESIZE_BRIDGE_WINDOW_SIZE,
+            ).unwrap_or(fixed_window)
+            || !fixed_window.contains_window(&bar1_target)
+            || !fixed_window.contains_window(&bar3_target)
+            || encode_prefetch_window(fixed_window).is_none()
         {
-            let fallback = plan_placement_chain(
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected single-parent fixed geometry is invalid; planner bypassed, zero writes");
+            return refused();
+        }
+
+        // The only endpoint BAR this fixed layout is designed to move is
+        // the GPU's 32 MiB prefetchable BAR3 (config offset 0x1c). Refuse
+        // if firmware bookkeeping does not identify that exact resource.
+        let gpu_loc = (g.seg, g.bus, g.dev, g.fun);
+        let bar3_matches: Vec<_> = scan.behind_bars.iter().filter(|b| {
+            (b.seg, b.bus, b.dev, b.fun) == gpu_loc
+                && b.off_lo == 0x1c
+                && b.g64
+                && b.prefetchable
+                && b.win.len() == BAR1RESIZE_BAR3_SIZE
+        }).collect();
+        if bar3_matches.len() != 1 {
+            info!(
+                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected exactly one GPU BAR3 (cfg 0x1c, 64-bit, prefetchable, 32 MiB), found {}; planner bypassed, zero writes",
+                bar3_matches.len()
+            );
+            return refused();
+        }
+        let bar3 = bar3_matches[0];
+        if !old_parent.contains_window(&bar3.win)
+            || scan.behind_bars.iter().any(|b| {
+                b.win.overlaps(&old_parent) && b.win != bar3.win
+            })
+        {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current parent contains an additional/unexpected endpoint BAR; fixed layout cannot preserve it, planner bypassed, zero writes");
+            return refused();
+        }
+
+        // Preserve every non-target occupant at its existing address. The
+        // expected parent window is intentionally only BAR3 + BAR1; if any
+        // other resource would be swallowed, refuse instead of relocating it.
+        if scan.used.iter().any(|w| *w != bar3.win && w.overlaps(&fixed_window))
+            || scan.avoid.iter().any(|w| w.overlaps(&fixed_window))
+        {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - fixed parent window overlaps another occupied/foreign resource; planner bypassed, zero writes");
+            return refused();
+        }
+
+        info!(
+            "REBAR-PLACE: FIXED BAR1RESIZE - planner bypassed; BAR3 {:#x}->{:#x} (32 MiB), BAR1 {:#x}->{:#x} (8 GiB), parent [{:#x},{:#x}]",
+            bar3.win.start,
+            BAR1RESIZE_BAR3_BASE,
+            base_now,
+            BAR1RESIZE_BAR1_BASE,
+            fixed_window.start,
+            fixed_window.end
+        );
+        (
+            Some(ChainPlacement::Expand(ChainPlan {
+                base: BAR1RESIZE_BAR1_BASE,
+                levels: alloc::vec![LevelPlan {
+                    old: Some(old_parent),
+                    new: fixed_window,
+                }],
+                reloc: alloc::vec![(bar3.win, BAR1RESIZE_BAR3_BASE)],
+            })),
+            true,
+        )
+    } else {
+        (
+            plan_placement_chain(
                 bar1,
                 demand,
                 &chain_windows,
                 &scan.used,
-                Some(fallback_window),
+                ceiling,
                 &scan.avoid,
                 &reloc_windows,
-            );
-            if let Some(ChainPlacement::Expand(plan)) = fallback {
-                info!(
-                    "REBAR-PLACE: accepting planner-fitted ZBook G6 fallback inside validated host/GCD window {:?}: BAR1 base={:#x}, bridge levels={}, sibling relocations={}",
-                    fallback_window,
-                    plan.base,
-                    plan.levels.len(),
-                    plan.reloc.len()
-                );
-                // The planner owns the placement. Do not impose the old
-                // bench-specific BAR3/BAR1 addresses after it has produced
-                // an expansion plan; the normal execution path below still
-                // validates chain geometry, BAR provenance/width, GCD
-                // availability, readbacks, and the post-write witness.
-                placement = Some(ChainPlacement::Expand(plan));
-                fixed_layout_fallback = false;
-                // The fallback window was independently checked against
-                // host decode and a free GCD descriptor above. The planner's
-                // chosen sub-layout is then validated by the normal path.
-                gcd_active = false;
-                fallback_ceiling = None;
-            } else {
-                info!(
-                    "REBAR-PLACE: known-window fallback refused - planner found no expandable placement inside validated window {:?}; zero writes",
-                    fallback_window
-                );
-            }
-        }
-    }
+            ),
+            false,
+        )
+    };
     if placement.is_none() && gcd_active {
         if let Some(fb) = fallback_ceiling {
             let retry = plan_placement_chain(
