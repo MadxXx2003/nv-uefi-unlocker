@@ -108,12 +108,6 @@ pub(crate) struct Scan {
     /// relocation: the dance needs the config offset + width + PciIo of
     /// each behind-the-parent BAR it moves).
     pub(crate) bars: Vec<BarEntry>,
-    /// False when any bookkeeping BAR failed the live config class-bit
-    /// cross-check. Read-only diagnostics may still use the booked
-    /// ranges conservatively, but Stage B must refuse with zero writes:
-    /// a misaligned walk would derive a wrong sibling config offset and
-    /// write to the wrong register.
-    pub(crate) bar_map_trusted: bool,
 }
 
 /// One endpoint memory BAR as the scan saw it.
@@ -133,18 +127,20 @@ pub(crate) struct BarEntry {
     /// 64-bit BAR (the dword at +4 is the address high half).
     pub(crate) g64: bool,
     pub(crate) win: Window,
+    /// Whether the live config BAR type bits match the bookkeeping-derived
+    /// config offset. Only target-parent descendants are relevant to Stage B.
+    pub(crate) type_ok: bool,
 }
 
 pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
     let mut used = Vec::new();
     let mut bridges = Vec::new();
     let mut bars = Vec::new();
-    let mut bar_map_trusted = true;
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
         Ok(h) => h,
         Err(e) => {
             info!("PLATFORM-SCAN: locate_handle_buffer failed: {:?}", e.status());
-            return Scan { used, bridges, bars, bar_map_trusted };
+            return Scan { used, bridges, bars };
         }
     };
     for handle in handles.iter() {
@@ -234,12 +230,11 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                             live & 1 == 0
                         };
                         if !type_ok {
-                            bar_map_trusted = false;
                             info!(
                                 "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
                                  {off:#x} live dword {live:#010x} has an unexpected type - \
-                                 walk/bookkeeping mismatch (Stage B will refuse; read-only \
-                                 placement keeps the booked range conservative)",
+                                 walk/bookkeeping mismatch (candidate is excluded from \
+                                 target-chain relocation unless its BDF is behind the GPU parent)",
                                 w.start, w.end, bus, dev, fun
                             );
                         }
@@ -278,6 +273,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                                 off_lo: off,
                                 g64: gran == 64,
                                 win: w,
+                                type_ok,
                             });
                         }
                     }
@@ -287,7 +283,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
             i += 1;
         }
     }
-    Scan { used, bridges, bars, bar_map_trusted }
+    Scan { used, bridges, bars }
 }
 
 pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> {
@@ -1405,7 +1401,8 @@ pub(crate) struct PlacementScan {
     /// Set when `_CRS` declared windows were malformed/untrusted to decode;
     /// the operator pin path refuses instead of skipping the check.
     pub(crate) crs_declared_error: Option<&'static str>,
-    /// Live BAR walk cross-check passed (false -> Stage B refuses).
+    /// True only when every BAR candidate behind the target parent has a
+    /// trusted config offset. Unrelated root-bus devices cannot veto Stage B.
     pub(crate) bar_map_trusted: bool,
 }
 
@@ -1458,9 +1455,27 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     let behind_bars: Vec<BarEntry> = scan
         .bars
         .iter()
-        .filter(|b| behind_pool.is_some_and(|p| b.win.overlaps(&p)))
+        .filter(|b| {
+            // Address overlap alone is insufficient on platforms whose
+            // root-bridge apertures span multiple buses: an integrated
+            // root-bus device (e.g. 00:14.2) can have an address inside the
+            // numeric range without being downstream of this GPU's port.
+            let downstream = chain.first().is_some_and(|parent| {
+                b.seg == gpu.seg
+                    && b.bus >= parent.secondary as usize
+                    && b.bus <= parent.subordinate as usize
+            });
+            downstream && behind_pool.is_some_and(|p| b.win.overlaps(&p))
+        })
         .copied()
         .collect();
+    let bar_map_trusted = behind_bars.iter().all(|b| b.type_ok);
+    if let Some(bad) = behind_bars.iter().find(|b| !b.type_ok) {
+        info!(
+            "PLATFORM-SCAN: untrusted BAR map belongs to target-parent descendant {:02x}:{:02x}.{} cfg_off={:#x}; Stage B will refuse",
+            bad.bus, bad.dev, bad.fun, bad.off_lo
+        );
+    }
     let multi_root_chain = chain.last().is_some_and(|b| b.primary != 0);
     let root_bdf_hint = chain
         .last()
@@ -1490,7 +1505,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         crs_pool,
         crs_declared_pools,
         crs_declared_error,
-        bar_map_trusted: scan.bar_map_trusted,
+        bar_map_trusted,
     }
 }
 
