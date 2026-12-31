@@ -1270,7 +1270,7 @@ pub fn run_fbp_rop_edit(
 pub fn run_rop_l2_edit(
     gpu: &TxGpu,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
-    info!("ROP-L2-ONLY: BEGIN TU106-only FBP3 + ROP/L2 slice3 ROP/L2-only volatile shadow experiment (Row-0/1 re-sense; FUSE_WDATA=0; no CMD_WRITE/OTP; FBIO and FBPA read-only)");
+    info!("ROP-L2-ONLY: BEGIN TU106-only ROP/L2 slice3-only volatile shadow experiment (Row-0/1 re-sense; FUSE_WDATA=0; no CMD_WRITE/OTP; FBIO and FBPA read-only)");
     // Capture the exact live preflight state separately from the post-run
     // report. This makes an early refusal distinguishable from a target write
     // that was attempted and subsequently rolled back.
