@@ -263,14 +263,15 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                             if !crate::ultrafast() {
                                 info!(
                                     "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> cfg off \
-                                     {:#x} ({} bit)",
+                                     {:#x} ({} bit, prefetchable={})",
                                     w.start,
                                     w.end,
                                     bus,
                                     dev,
                                     fun,
                                     off,
-                                    if gran == 64 { "64" } else { "32" }
+                                    if gran == 64 { "64" } else { "32" },
+                                    prefetchable
                                 );
                             }
                             bars.push(BarEntry {
