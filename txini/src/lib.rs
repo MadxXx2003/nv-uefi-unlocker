@@ -2547,12 +2547,12 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
     #[test]
     fn bar1resize_selects_xve_layout_and_rejects_generic_realloc() {
         assert!(!resolve_ok("").bar1resize);
-        assert!(resolve_ok("bar1resize = true\\n").bar1resize);
-        assert!(!resolve_ok("bar1resize = false\\n").bar1resize);
-        assert!(!resolve_err("bar1resize = maybe\\n").is_empty());
-        assert!(!resolve_err("bar1resize\\nrebar_realloc = best-effort\\n").is_empty());
+        assert!(resolve_ok("bar1resize = true\n").bar1resize);
+        assert!(!resolve_ok("bar1resize = false\n").bar1resize);
+        assert!(!resolve_err("bar1resize = maybe\n").is_empty());
+        assert!(!resolve_err("bar1resize\nrebar_realloc = best-effort\n").is_empty());
         // A pinned host-decode ceiling remains usable with this path.
-        assert!(resolve_ok("bar1resize\\nrebar_place_at = 0x4000000000/0x400000000\\n").bar1resize);
+        assert!(resolve_ok("bar1resize\nrebar_place_at = 0x4000000000/0x400000000\n").bar1resize);
     }
 
     #[test]
