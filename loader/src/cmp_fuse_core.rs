@@ -4919,14 +4919,12 @@ impl FbpRopEditReport {
     }
 }
 
-/// Read-only FBP/ROP audit. The former write experiment is intentionally
-/// disabled: it cleared FBP3 and ROP/L2 slice-3 while leaving the matching
-/// FBPA/FBIO disable layers untouched, and it handed the GPU to Windows
-/// without proving that GR_TOPO / RING_ENUM_FBP had been re-latched. The
-/// resulting partial memory-partition topology is not safe to hand off.
-/// Keep collecting the raw state, but do not perform Row-0 sense or target
-/// writes until all four memory layers and the post-DevInit topology path
-/// have a validated TU106 sequence.
+/// Read-only FBP/ROP audit. The former write experiment targeted physical
+/// FBP3 / flattened LTC positions 6-7. The TU106 capture enumerates only
+/// FBP0..2, with two LTCs each; FBP3 has no active LTCs and the matching
+/// FBP/FBPA/FBIO disable bits are set. This is a product-topology cut, not
+/// an active partition awaiting a different re-sense sequence. Never run
+/// Row-0 sense or target writes for this absent partition.
 fn execute_fbp_rop_edit(
     io: &mut impl CmpIo,
     _shadows: &mut [u32; FUSE_SHADOW_COUNT],
