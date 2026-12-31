@@ -1467,6 +1467,8 @@ The previous implementation cleared FBP bit 3 and ROP/L2 bits 6–7 (or only the
 
 **Do not infer physical slot indices from the ring count alone.** The sample reports `RING_ENUM_FBP=3`, but that is the number of enumerated stations, not necessarily the maximum physical FBP index. The TU104 cold-value capture demonstrates disabled physical FBP slots above the active count. Likewise, `GR_TOPO=0x06030003` decodes to 3 ROP partitions and 6 FBIO slots; it does not by itself prove whether candidate FBP3 is physically wired or merely SKU-disabled.
 
+A close Turing precedent exists in upstream [issue #187](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/187): a TU104 RTX 2060 KO had FBP2 and FBIO2 disabled, `STATUS_OPT_ROP_L2_FBP2=0x3`, three active ROP partitions and six FBIO slots; inspection found the corresponding two GDDR6 PCB pads empty. That is a real example where an apparently non-defective floorsweep slot is a product/board configuration cut with no memory devices populated. Your TU106's aligned FBP/FBPA/FBIO bit-3 disables, ROP/L2 word-3 value `0x3`, and 3-ROP/6-FBIO topology are structurally similar. This makes an unpopulated fourth memory partition a serious possibility—not proof, because your exact laptop PCB has not been inspected. A zero DEFECTIVE mask does not establish that GDDR6 devices, routing, power, or board support exist.
+
 The current code therefore refuses all FBP/ROP target writes and records a read-only audit instead:
 - `GR_TOPO` (ROP count and FBIO slots), `RING_ENUM_FBP`, and `RING_ENUM_LTC`;
 - FBP OPT/DEFECTIVE/CP/CTRL/STATUS;
