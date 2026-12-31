@@ -520,6 +520,8 @@ pub fn rebar_cap() -> Option<u32> {
 #[cfg(feature = "tx")]
 pub fn sriov() -> Option<txini::SriovMode> {
     ini().and_then(|r| r.sriov)
+}
+
 /// True when the XVE-backed BAR1 placement path is explicitly selected; its
 /// known ZBook layout is only a validated last-resort fallback.
 #[cfg(feature = "diag")]
