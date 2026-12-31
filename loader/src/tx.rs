@@ -1218,6 +1218,7 @@ fn run_ada_post_unlock_rebar(
             post.select as u8,
             post.advertise as u8,
             realloc_mode,
+            crate::config::bar1resize(),
             || run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route),
         );
         match arm.outcome {
