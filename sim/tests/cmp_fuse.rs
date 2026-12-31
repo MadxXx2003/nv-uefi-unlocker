@@ -2070,11 +2070,19 @@ fn run_tpc_edit(hw: &mut FakeTpcEdit, config: cf::TpcEditConfig) -> cf::TpcEditR
 }
 
 #[test]
+fn turing_fbp_ltc_mapping_decodes_three_present_fbps() {
+    assert_eq!(cf::fbp_ltc_enable_mask(0x0, 2), 0x3);
+    assert_eq!(cf::fbp_ltc_enable_mask(0x3, 2), 0x0);
+    assert_eq!(cf::fbp_active_mask(0xf8, 3), 0x7);
+}
+
+#[test]
 fn fbp_rop_experiments_are_read_only_and_fail_closed() {
     let mut hw = FakeTpcEdit::tu106();
     hw.mmio.insert(cf::GR_TOPO_STATUS, 0x0603_0003);
     hw.mmio.insert(cf::RING_ENUM_FBP, 3);
     hw.mmio.insert(cf::RING_ENUM_LTC, 6);
+    hw.mmio.insert(cf::PTOP_LTC_PER_FBP, 2);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE, 0x08);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DEFECTIVE, 0);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE_CP, 0);
@@ -2102,7 +2110,10 @@ fn fbp_rop_experiments_are_read_only_and_fail_closed() {
     assert_eq!(fbp.fbio_slots, 6);
     assert_eq!(fbp.ring_enum_fbp, 3);
     assert_eq!(fbp.ring_enum_ltc, 6);
+    assert_eq!(fbp.ptop_ltc_per_fbp, 2);
+    assert_eq!(fbp.active_fbp_mask, 0x7);
     assert_eq!(fbp.rop_status_by_fbp, [0, 0, 0, 3]);
+    assert_eq!(fbp.active_ltc_mask_by_fbp, [0x3, 0x3, 0x3, 0x0]);
     assert!(hw.writes.is_empty(), "FBP/ROP audit must issue zero MMIO writes");
 
     let rop = cf::run_rop_l2_edit(&mut hw, &mut shadows);
