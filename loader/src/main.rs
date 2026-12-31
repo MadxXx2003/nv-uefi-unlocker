@@ -951,6 +951,12 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // Per-GPU map entries match this card's PCI BDF before any TX-family
     // check; a card with no TX asset family can still be a ReBAR target.
     let rebar_setting = config::rebar_for(g);
+    let bar1resize_enabled = config::bar1resize();
+    info!(
+        "REBAR1: bar1resize flag = {} (dedicated BAR1 + parent-window placement path {})",
+        bar1resize_enabled,
+        if bar1resize_enabled { "ENABLED" } else { "disabled" }
+    );
     // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
     // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
     // explicitly enabled). Legacy marker still forces ON.
@@ -1145,7 +1151,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             }
         }
     }
-    if config::bar1resize() && rebar_pair.is_none() {
+    if bar1resize_enabled && rebar_pair.is_none() {
         info!("REBAR: bar1resize requested but no ReBAR pair was resolved; dedicated BAR1 placement skipped, zero writes");
     }
     if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
@@ -1198,7 +1204,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     let mut refused_before_write = false;
                     let mut rolled_back = false;
                     let mut placed_info: Option<(u64, bool)> = None;
-                    if rebar_force && !config::bar1resize() {
+                    if rebar_force && !bar1resize_enabled {
                         info!(
                             "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force \
                              ignores all rebar risk checks and forces the plain Stage A XVE \
@@ -1212,7 +1218,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_route,
                         );
                     } else if rebar_idx != 0
-                        && (config::bar1resize()
+                        && (bar1resize_enabled
                             || config::rebar_realloc().is_some()
                             || config::rebar_place_at_for(g).is_some())
                     {
@@ -1223,19 +1229,35 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         // decode-quiesce dance, sibling relocation, readback,
                         // and verified rollback; the XVE route remains the
                         // sole ReBAR size/advertisement writer.
-                        let realloc_mode = if config::bar1resize() {
+                        let realloc_mode = if bar1resize_enabled {
                             txini::RebarRealloc::BestEffort
                         } else {
                             config::rebar_realloc()
                                 .unwrap_or(txini::RebarRealloc::BestEffort)
                         };
+                        if bar1resize_enabled {
+                            info!(
+                                "REBAR1: ENTER dedicated BAR1 placement path - size_idx={} advertise={} mode={:?} target={} BAR1; Stage B planner/witness/relocation is now running",
+                                rebar_idx,
+                                rebar_adv,
+                                realloc_mode,
+                                if rebar_idx == 0 { "current" } else { "requested" }
+                            );
+                        } else {
+                            info!(
+                                "REBAR-PLACE: ENTER placement path - size_idx={} advertise={} mode={:?} (armed by rebar_realloc/rebar_place_at; bar1resize flag is OFF)",
+                                rebar_idx,
+                                rebar_adv,
+                                realloc_mode
+                            );
+                        }
                         let arm = rebar_place::run_arm(
                             &gpu,
                             g,
                             rebar_idx as u8,
                             rebar_adv as u8,
                             realloc_mode,
-                            config::bar1resize(),
+                            bar1resize_enabled,
                             || {
                                 tx::run_rebar_with_route(
                                     &gpu,
