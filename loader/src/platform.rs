@@ -231,12 +231,11 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                             live & 1 == 0
                         };
                         if !type_ok {
-                            bar_map_trusted = false;
                             info!(
-                                "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
-                                 {off:#x} live dword {live:#010x} has an unexpected type - \
-                                 walk/bookkeeping mismatch (Stage B will refuse; read-only \
-                                 placement keeps the booked range conservative)",
+                                "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \\
+                                 {off:#x} live dword {live:#010x} has unexpected type bits - \\
+                                 bookkeeping mismatch (conservative occupancy; Stage B refuses \\
+                                 only if this BAR is in the target parent's relocation set)",
                                 w.start, w.end, bus, dev, fun
                             );
                         }
@@ -1457,7 +1456,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         .bars
         .iter()
         .filter(|b| behind_pool.is_some_and(|p| b.win.overlaps(&p)))
-.copied()
+        .copied()
         .collect();
     // Only BARs that Stage B may relocate need a trusted config-register
     // mapping. A malformed/unusual BAR on an unrelated device remains a
@@ -1499,7 +1498,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         crs_pool,
         crs_declared_pools,
         crs_declared_error,
-        bar_map_trusted: scan.bar_map_trusted,
+        bar_map_trusted,
     }
 }
 
