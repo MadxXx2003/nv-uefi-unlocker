@@ -1199,7 +1199,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 pub fn run_fbp_rop_edit(
     gpu: &TxGpu,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
-    info!("FBP-ROP-EDIT: BEGIN TU106-only FBP3 + ROP/L2 slice3 volatile shadow experiment (Row-0/1 re-sense; FUSE_WDATA=0; no CMD_WRITE/OTP; FBIO and FBPA read-only)");
+    info!("FBP-ROP-EDIT: READ-ONLY AUDIT ONLY - target writes disabled until coordinated FBP/FBPA/FBIO/ROP topology and post-DevInit relatch are proven");
     // Capture the exact live preflight state separately from the post-run
     // report. This makes an early refusal distinguishable from a target write
     // that was attempted and subsequently rolled back.
@@ -1233,18 +1233,28 @@ pub fn run_fbp_rop_edit(
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    info!("FBP-ROP-EDIT: STAGE 1/3 starting Row-0/1 re-sense and volatile fuse-shadow restoration");
+    info!("FBP-ROP-EDIT: no Row-0/1 sense, no shadow restoration, no target writes");
     let report = cf::run_fbp_rop_edit(&mut io, &mut shadows);
     info!(
-        "FBP-ROP-EDIT: STAGE 2/3 target readback FBP3 OPT={:#010x} CTRL={:#010x} STATUS={:#010x} (disable bit3 expected 0) | ROP/L2 OPT={:#010x} STATUS={:#010x} (disable bits6-7/status bits0-1 expected 0)",
+        "FBP-ROP-EDIT: AUDIT FBP candidate OPT={:#010x} CTRL={:#010x} STATUS={:#010x} | ROP/L2 candidate OPT={:#010x} STATUS={:#010x}",
         report.fbp_disable_after, report.fbp_ctrl_after, report.fbp_status_after,
         report.rop_disable_after, report.rop_status_after
     );
     info!(
-        "FBP-ROP-EDIT: STAGE 3/3 audit WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
+        "FBP-ROP-EDIT: AUDIT WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
         report.wdata, report.fbio_disable_audit, report.fbio_status_audit,
         report.fbpa_disable_audit, report.fbpa_status_audit,
         report.shadows_restored, report.shadow_restore_failed
+    );
+    info!(
+        "FBP-ROP-EDIT: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} (count={})",
+        report.gr_topo, report.rop_count, report.fbio_slots,
+        report.ring_enum_fbp, cf::ring_enum_count(report.ring_enum_fbp)
+    );
+    info!(
+        "FBP-ROP-EDIT: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
+        report.rop_status_by_fbp[0], report.rop_status_by_fbp[1],
+        report.rop_status_by_fbp[2], report.rop_status_by_fbp[3]
     );
     info!(
         "FBP-ROP-EDIT: SUMMARY DIE={:#x} result={:?} EN_SW(before)={:#x} FBP OPT={:#x}->{:#x} CTRL={:#x}->{:#x} STATUS={:#x}->{:#x} ROP/L2 OPT={:#x}->{:#x} STATUS={:#x}->{:#x}",
@@ -1260,8 +1270,12 @@ pub fn run_fbp_rop_edit(
             info!("FBP-ROP-EDIT: RESULT OK - FBP3 and ROP/L2 slice3 disable shadows cleared and status verified; FBIO/FBPA unchanged; volatile only, no OTP");
             Ok(report)
         }
+        Err(cf::FbpRopEditError::WritePathUnverified) => {
+            info!("FBP-ROP-EDIT: RESULT REFUSED - audit complete; no writes issued. FBIO/FBPA remain disabled in the old experiment and no post-DevInit topology commit exists.");
+            Err(crate::tx::TxError::ETpcEdit)
+        }
         Err(e) => {
-            info!("FBP-ROP-EDIT: RESULT FAILED error={e:?} - target state was refused or restored by the core rollback path; inspect PREFLIGHT and STAGE readbacks above");
+            info!("FBP-ROP-EDIT: RESULT FAILED error={e:?} - read-only preflight refused; no target writes issued");
             Err(crate::tx::TxError::ETpcEdit)
         }
     }
@@ -1270,7 +1284,7 @@ pub fn run_fbp_rop_edit(
 pub fn run_rop_l2_edit(
     gpu: &TxGpu,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
-    info!("ROP-L2-ONLY: BEGIN TU106-only ROP/L2 slice3-only volatile shadow experiment (Row-0/1 re-sense; FUSE_WDATA=0; no CMD_WRITE/OTP; FBIO and FBPA read-only)");
+    info!("ROP-L2-ONLY: READ-ONLY AUDIT ONLY - ROP/L2 writes disabled until parent FBP/FBPA/FBIO topology is proven");
     // Capture the exact live preflight state separately from the post-run
     // report. This makes an early refusal distinguishable from a target write
     // that was attempted and subsequently rolled back.
@@ -1304,18 +1318,28 @@ pub fn run_rop_l2_edit(
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    info!("ROP-L2-ONLY: STAGE 1/3 starting Row-0/1 re-sense and volatile fuse-shadow restoration");
+    info!("ROP-L2-ONLY: no Row-0/1 sense, no shadow restoration, no target writes");
     let report = cf::run_rop_l2_edit(&mut io, &mut shadows);
     info!(
-        "ROP-L2-ONLY: STAGE 2/3 target readback FBP3 OPT/CTRL/STATUS unchanged={:#010x}/{:#010x}/{:#010x} | ROP/L2 OPT={:#010x} STATUS={:#010x} (disable bits6-7/status bits0-1 expected 0)",
+        "ROP-L2-ONLY: AUDIT parent FBP OPT/CTRL/STATUS={:#010x}/{:#010x}/{:#010x} | ROP/L2 candidate OPT={:#010x} STATUS={:#010x}",
         report.fbp_disable_after, report.fbp_ctrl_after, report.fbp_status_after,
         report.rop_disable_after, report.rop_status_after
     );
     info!(
-        "ROP-L2-ONLY: STAGE 3/3 audit WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
+        "ROP-L2-ONLY: AUDIT WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
         report.wdata, report.fbio_disable_audit, report.fbio_status_audit,
         report.fbpa_disable_audit, report.fbpa_status_audit,
         report.shadows_restored, report.shadow_restore_failed
+    );
+    info!(
+        "ROP-L2-ONLY: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} (count={})",
+        report.gr_topo, report.rop_count, report.fbio_slots,
+        report.ring_enum_fbp, cf::ring_enum_count(report.ring_enum_fbp)
+    );
+    info!(
+        "ROP-L2-ONLY: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
+        report.rop_status_by_fbp[0], report.rop_status_by_fbp[1],
+        report.rop_status_by_fbp[2], report.rop_status_by_fbp[3]
     );
     info!(
         "ROP-L2-ONLY: SUMMARY DIE={:#x} result={:?} EN_SW(before)={:#x} FBP OPT={:#x}->{:#x} CTRL={:#x}->{:#x} STATUS={:#x}->{:#x} ROP/L2 OPT={:#x}->{:#x} STATUS={:#x}->{:#x}",
@@ -1331,8 +1355,12 @@ pub fn run_rop_l2_edit(
             info!("ROP-L2-ONLY: RESULT OK - ROP/L2 slice3 disable shadows cleared and status verified; FBP3 untouched; FBIO/FBPA unchanged; volatile only, no OTP");
             Ok(report)
         }
+        Err(cf::FbpRopEditError::WritePathUnverified) => {
+            info!("ROP-L2-ONLY: RESULT REFUSED - audit complete; no writes issued. Enabling ROP/L2 while its parent FBP/FBPA/FBIO remain disabled is not a valid handoff.");
+            Err(crate::tx::TxError::ETpcEdit)
+        }
         Err(e) => {
-            info!("ROP-L2-ONLY: RESULT FAILED error={e:?} - target state was refused or restored by the core rollback path; inspect PREFLIGHT and STAGE readbacks above");
+            info!("ROP-L2-ONLY: RESULT FAILED error={e:?} - read-only preflight refused; no target writes issued");
             Err(crate::tx::TxError::ETpcEdit)
         }
     }
