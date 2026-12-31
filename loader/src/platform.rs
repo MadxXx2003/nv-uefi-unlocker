@@ -130,6 +130,9 @@ pub(crate) struct BarEntry {
     /// Whether the live config BAR type bits match the bookkeeping-derived
     /// config offset. Only target-parent descendants are relevant to Stage B.
     pub(crate) type_ok: bool,
+    /// PCI BAR bit 3: only prefetchable BARs are served by a bridge's
+    /// prefetchable-memory window and belong in its relocation set.
+    pub(crate) prefetchable: bool,
 }
 
 pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
@@ -229,6 +232,12 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                         } else {
                             live & 1 == 0
                         };
+                        // BAR bit 3 selects prefetchable vs non-prefetchable
+                        // routing. Non-prefetchable endpoint BARs are carried
+                        // by the bridge's ordinary MEM window, not its PF
+                        // window, so they must never be packed into the PF
+                        // relocation set (and may legitimately be 32-bit).
+                        let prefetchable = live & 0x8 != 0;
                         if !type_ok {
                             info!(
                                 "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
@@ -274,6 +283,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                                 g64: gran == 64,
                                 win: w,
                                 type_ok,
+                                prefetchable,
                             });
                         }
                     }
@@ -1447,10 +1457,11 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         .flat_map(|b| [b.prefetch, b.mem])
         .flatten()
         .collect();
-    // The behind set: endpoint BARs inside the innermost parent PF
-    // window. A PF window only serves its own secondary bus, so anything
-    // decoding inside it lives behind this parent - exactly the entries
-    // the planner may relocate into the new innermost window.
+    // The behind set: PREFETCHABLE endpoint BARs inside the innermost
+    // parent PF window. Non-prefetchable BARs are routed by the separate
+    // ordinary MEM window and must not be relocated as PF occupants; in
+    // particular, a 32-bit xHCI BAR must remain below 4 GiB rather than be
+    // incorrectly packed above 4 GiB with the GPU's 64-bit BAR1.
     let behind_pool = chain.first().and_then(|b| b.prefetch);
     let behind_bars: Vec<BarEntry> = scan
         .bars
@@ -1465,7 +1476,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
                     && b.bus >= parent.secondary as usize
                     && b.bus <= parent.subordinate as usize
             });
-            downstream && behind_pool.is_some_and(|p| b.win.overlaps(&p))
+            downstream && b.prefetchable && behind_pool.is_some_and(|p| b.win.overlaps(&p))
         })
         .copied()
         .collect();
@@ -1482,7 +1493,7 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     }
     if let Some(bad) = behind_bars.iter().find(|b| !b.type_ok) {
         info!(
-            "PLATFORM-SCAN: untrusted BAR map belongs to target-parent descendant {:02x}:{:02x}.{} cfg_off={:#x}; Stage B will refuse",
+            "PLATFORM-SCAN: untrusted prefetchable BAR map belongs to target-parent descendant {:02x}:{:02x}.{} cfg_off={:#x}; Stage B will refuse",
             bad.bus, bad.dev, bad.fun, bad.off_lo
         );
     }
