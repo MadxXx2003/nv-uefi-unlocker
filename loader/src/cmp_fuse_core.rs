@@ -4888,10 +4888,13 @@ fn restore_fbp_rop_targets(
     fbp_ctrl: u32,
     fbp_status: u32,
     rop_status: u32,
+    rop_only: bool,
 ) -> bool {
-    io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
+    if !rop_only {
+        io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
+        io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
+    }
     io.write32(FUSE_OPT_ROP_L2_DISABLE, rop_opt);
-    io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
     for _ in 0..50 {
         let fs = io.read32(FUSE_STATUS_OPT_FBP);
         let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
@@ -4903,10 +4906,10 @@ fn restore_fbp_rop_targets(
         }
         io.delay_us(100);
     }
-    io.read32(FUSE_OPT_FBP_DISABLE) == fbp_opt
-        && io.read32(FUSE_OPT_ROP_L2_DISABLE) == rop_opt
+    (rop_only || (io.read32(FUSE_OPT_FBP_DISABLE) == fbp_opt
         && io.read32(FUSE_CTRL_OPT_FBP) == fbp_ctrl
-        && (io.read32(FUSE_STATUS_OPT_FBP) & 0x08) == (fbp_status & 0x08)
+        && (io.read32(FUSE_STATUS_OPT_FBP) & 0x08) == (fbp_status & 0x08)))
+        && io.read32(FUSE_OPT_ROP_L2_DISABLE) == rop_opt
         && (io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3) & 0x3) == (rop_status & 0x3)
 }
 
@@ -4914,6 +4917,7 @@ fn execute_fbp_rop_edit(
     io: &mut impl CmpIo,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
     report: &mut FbpRopEditReport,
+    rop_only: bool,
 ) -> Result<(), FbpRopEditError> {
     let boot0 = io.read32(0);
     report.die_id = (boot0 >> 20) & 0xfff;
@@ -4967,10 +4971,10 @@ fn execute_fbp_rop_edit(
     }
     // The requested experiment is exactly the observed state: FBP3 off,
     // both ROP/L2 slice bits off, and neither resource marked defective or CP.
-    if (fbp_opt & 0x08) == 0
+    if (!rop_only && ((fbp_opt & 0x08) == 0
         || (fbp_def & 0x08) != 0
         || (fbp_cp & 0x08) != 0
-        || (fbp_status & 0x08) == 0
+        || (fbp_status & 0x08) == 0))
         || (rop_opt & 0xc0) != 0xc0
         || (rop_def & 0xc0) != 0
         || (rop_cp & 0xc0) != 0
@@ -5045,19 +5049,23 @@ fn execute_fbp_rop_edit(
         return Err(FbpRopEditError::ShadowRestore);
     }
 
-    // The only target writes: FBP3 OPT, ROP/L2 bits 6-7 OPT, and the known
-    // FBP CTRL commit shadow. No FBIO, FBPA, DEFECTIVE, CP, WDATA or OTP.
-    let want_fbp = fbp_opt & !0x08;
+    // In ROP-only mode, the only target write is ROP/L2 bits 6-7 OPT.
+    // The FBP3 OPT and CTRL shadows are not written at all.
+    // Combined mode retains the original three-write experiment.
+    let want_fbp = if rop_only { fbp_opt } else { fbp_opt & !0x08 };
     let want_rop = rop_opt & !0xc0;
-    let want_ctrl = fbp_ctrl & !0x08;
-    io.write32(FUSE_OPT_FBP_DISABLE, want_fbp);
+    let want_ctrl = if rop_only { fbp_ctrl } else { fbp_ctrl & !0x08 };
+    if !rop_only {
+        io.write32(FUSE_OPT_FBP_DISABLE, want_fbp);
+        io.write32(FUSE_CTRL_OPT_FBP, want_ctrl);
+    }
     io.write32(FUSE_OPT_ROP_L2_DISABLE, want_rop);
-    io.write32(FUSE_CTRL_OPT_FBP, want_ctrl);
 
     for _ in 0..50 {
         let fs = io.read32(FUSE_STATUS_OPT_FBP);
         let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
-        if !bad(fs) && !bad(rs) && (fs & 0x08) == 0 && (rs & 0x3) == 0 {
+        if !bad(rs) && (rs & 0x3) == 0
+            && (rop_only || (!bad(fs) && (fs & 0x08) == 0)) {
             break;
         }
         io.delay_us(100);
@@ -5075,28 +5083,28 @@ fn execute_fbp_rop_edit(
     let fbpa_after = (io.read32(FUSE_OPT_FBPA_DISABLE_AUDIT),
                       io.read32(FUSE_STATUS_FBPA_AUDIT));
     if fbio_after != (fbio_opt, fbio_status) || fbpa_after != (fbpa_opt, fbpa_status) {
-        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status, rop_only) {
             return Err(FbpRopEditError::RollbackFailed);
         }
         return Err(FbpRopEditError::AuditChanged);
     }
     if report.wdata != 0 {
-        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status, rop_only) {
             return Err(FbpRopEditError::RollbackFailed);
         }
         return Err(FbpRopEditError::WdataNonZero);
     }
-    if report.fbp_disable_after != want_fbp
+    if (!rop_only && (report.fbp_disable_after != want_fbp
         || report.fbp_ctrl_after != want_ctrl
-        || report.rop_disable_after != want_rop
         || bad(report.fbp_status_after)
+        || (report.fbp_status_after & 0x08) != 0))
+        || report.rop_disable_after != want_rop
         || bad(report.rop_status_after)
-        || (report.fbp_status_after & 0x08) != 0
         || (report.rop_status_after & 0x3) != 0
     {
         // Best-effort restoration of all three touched shadows. The caller
         // treats any failure as a failed transaction and never retries.
-        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status) {
+        if !restore_fbp_rop_targets(io, fbp_opt, rop_opt, fbp_ctrl, fbp_status, rop_status, rop_only) {
             return Err(FbpRopEditError::RollbackFailed);
         }
         return Err(FbpRopEditError::TargetStatus);
@@ -5109,7 +5117,17 @@ pub fn run_fbp_rop_edit(
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
 ) -> FbpRopEditReport {
     let mut report = FbpRopEditReport::new();
-    let result = execute_fbp_rop_edit(io, shadows, &mut report);
+    let result = execute_fbp_rop_edit(io, shadows, &mut report, false);
+    report.result = result;
+    report
+}
+
+pub fn run_rop_l2_edit(
+    io: &mut impl CmpIo,
+    shadows: &mut [u32; FUSE_SHADOW_COUNT],
+) -> FbpRopEditReport {
+    let mut report = FbpRopEditReport::new();
+    let result = execute_fbp_rop_edit(io, shadows, &mut report, true);
     report.result = result;
     report
 }
