@@ -922,10 +922,11 @@ fn known_bar1resize_window(
     Some(window)
 }
 
-/// Reserve the fallback window at its exact base in GCD before touching PCI
-/// configuration. AllocateAddress=2, MemoryMappedIo=1, 32 MiB alignment.
-/// The reservation is retained after a successful XVE pair and released on
-/// every verified rollback path.
+/// Reserve a dedicated BAR1 expansion window at its exact base in GCD before
+/// touching PCI configuration. AllocateAddress=2, MemoryMappedIo=1; alignment
+/// is supplied by the caller (1 MiB for generic bridge windows, 32 MiB for the
+/// known ZBook fallback). Keep it after a successful XVE pair; release on every
+/// verified rollback path.
 fn gcd_reserve_exact(base: u64, length: u64, alignment: u64, device: uefi::Handle) -> bool {
     let Some((allocate, free)) = gcd_allocate_services() else {
         info!("REBAR-PLACE: REFUSED - DXE GCD allocate/free services unavailable; zero PCI writes");
@@ -966,7 +967,7 @@ fn gcd_release_exact(base: u64, length: u64) {
         info!("REBAR-PLACE: CRITICAL - GCD fallback reservation release failed: {status:?}; halting");
         halt_unrecoverable();
     }
-    info!("REBAR-PLACE: GCD fallback reservation released after verified rollback");
+    info!("REBAR-PLACE: GCD placement reservation released after verified rollback");
 }
 
 /// Prefix of PI `EFI_DXE_SERVICES` through `GetMemorySpaceDescriptor`.
@@ -1885,8 +1886,8 @@ where
                 }
                 Err(DanceFail::RolledBack) => {
                     if let Some((base, length)) = gcd_reservation {
-                            gcd_release_exact(base, length);
-                        }
+                        gcd_release_exact(base, length);
+                    }
                     ArmResult {
                         outcome: Outcome::RolledBack,
                         pair: None,
@@ -1915,8 +1916,8 @@ where
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
                             if let Some((base, length)) = gcd_reservation {
-                            gcd_release_exact(base, length);
-                        }
+                                gcd_release_exact(base, length);
+                            }
                             ArmResult {
                                 outcome: Outcome::RolledBack,
                                 pair: Some(Err(e)),
