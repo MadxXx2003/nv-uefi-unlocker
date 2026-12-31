@@ -494,6 +494,12 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
+/// True when the fixed NVIDIA VSEC BAR1/BAR3 layout path is explicitly selected.
+#[cfg(feature = "diag")]
+pub fn bar1resize() -> bool {
+    ini().is_some_and(|r| r.bar1resize)
+}
+
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion
