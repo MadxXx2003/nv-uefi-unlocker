@@ -1884,9 +1884,9 @@ where
                     refused()
                 }
                 Err(DanceFail::RolledBack) => {
-                    if fallback_reserved {
-                        gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
-                    }
+                    if let Some((base, length)) = gcd_reservation {
+                            gcd_release_exact(base, length);
+                        }
                     ArmResult {
                         outcome: Outcome::RolledBack,
                         pair: None,
@@ -1914,9 +1914,9 @@ where
                         },
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
-                            if fallback_reserved {
-                                gcd_release_exact(BAR1RESIZE_GPU_BASE, BAR1RESIZE_GPU_WINDOW_SIZE);
-                            }
+                            if let Some((base, length)) = gcd_reservation {
+                            gcd_release_exact(base, length);
+                        }
                             ArmResult {
                                 outcome: Outcome::RolledBack,
                                 pair: Some(Err(e)),
