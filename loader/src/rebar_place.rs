@@ -865,8 +865,8 @@ type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
 const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
 const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
-/// The known-good ZBook G6 / Quadro RTX 3000 layout is a LAST-RESORT
-/// fallback, never an unconditional address assignment. Require the exact
+/// The ZBook G6 / Quadro RTX 3000 fallback is a LAST-RESORT planner
+/// ceiling, never an unconditional address assignment. Require the exact
 /// GPU/root-port identities, a host-decode pool containing the whole range,
 /// and a currently-free GCD MMIO descriptor before the planner may use it.
 fn known_bar1resize_window(
