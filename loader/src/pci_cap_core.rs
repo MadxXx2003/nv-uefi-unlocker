@@ -185,3 +185,16 @@ pub const fn sbr_sibling_detached(disconnect_status: SiblingDisconnectStatus) ->
         SiblingDisconnectStatus::Success | SiblingDisconnectStatus::NotFound
     )
 }
+
+
+/// Return whether every BAR that can participate in the current placement
+/// has a trustworthy config-register mapping. Unrelated endpoints are
+/// deliberately ignored here: their booked ranges remain occupancy
+/// obstacles, but they cannot cause writes in this placement transaction.
+pub fn placement_bar_maps_trusted<I>(bars: I) -> bool
+where
+    I: IntoIterator<Item = (bool, bool)>,
+{
+    bars.into_iter()
+        .all(|(in_relocation_scope, map_trusted)| !in_relocation_scope || map_trusted)
+}
