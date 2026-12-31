@@ -5,7 +5,7 @@
 ## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Jensen's title too??!!
 ## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Jensen makes him resign — writing 0x00000000 gets him back
 
-[中文](README.md) | [English](README.en.md)
+[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md)
 
 **Your GeForce runs AI at half speed — this fixes it before the driver even loads.**
 
@@ -27,6 +27,10 @@ Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, un
 [Official videos: tool overview ↗](https://www.youtube.com/watch?v=y11Pluqoqhg) · [full unedited walkthrough ↗](https://www.youtube.com/watch?v=hrw1KBTM1EQ)
 
 **Measured up to ~2.6× FP16 / BF16 / TF32 tensor throughput · FP8 up to ~1.9× · +14–75% image / video generation · up to +94% DirectML inference kernels · LLM inference prefill up to +19% (decode +5%) · no VBIOS flashing, cleared by power-off** (per-board data in the [compatibility matrix](docs/compatibility.en.md); gains are bounded by power limits and precision paths — the LLM row is a dual-GPU MoE end-to-end measurement, not a microbenchmark extrapolation)
+
+[![Unlock capability table](docs/tools/unlock-capability.en.png)](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html?page=unlock&lang=en)
+
+*Unlock capability table — [open the interactive version](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html?page=unlock&lang=en): issue / discussion core-unlock records plus isomorphic workstation cards, enumerating possible SM counts at TPC granularity (bold = observed) with bars showing stock → possible maximum.*
 
 [![Theoretical post-unlock ceiling chart](docs/tools/tflops-ceiling.en.svg)](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)
 

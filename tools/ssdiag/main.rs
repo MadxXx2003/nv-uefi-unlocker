@@ -4899,14 +4899,16 @@ fn bridge_windows(w: &PhysWindow<'_>) -> (Option<(u64, u64)>, Option<(u64, u64)>
     // address - the old manual decode OR'd it in and shifted every 64-bit
     // window up by 4 GiB (Z170-A root port printed [0x2100000000, ...]
     // instead of [0x2000000000, ...]). Shared decode in reswin::bridge.
+    let mem = w.read32(0x20);
+    let pref = w.read32(0x24);
     let np = reswin::bridge::mem_window(
-        (w.read32(0x20) & 0xffff) as u16,
-        (w.read32(0x22) & 0xffff) as u16,
+        (mem & 0xffff) as u16,
+        (mem >> 16) as u16,
     )
     .map(|x| (x.start, x.end));
     let pf = reswin::bridge::prefetch_window(
-        (w.read32(0x24) & 0xffff) as u16,
-        (w.read32(0x26) & 0xffff) as u16,
+        (pref & 0xffff) as u16,
+        (pref >> 16) as u16,
         w.read32(0x28),
         w.read32(0x2c),
     )
@@ -4914,8 +4916,269 @@ fn bridge_windows(w: &PhysWindow<'_>) -> (Option<(u64, u64)>, Option<(u64, u64)>
     (np, pf)
 }
 
-/// Parent devnode chain's PCI BDFs, nearest first (CM_Get_Parent, same walk
-/// print_power_state uses for the root port).
+// ------------------------------------------------------------ FPB (cap 0x15)
+//
+// Intel Barlow Ridge USB4/TB5 bridges implement PCI Flattening Portal Bridge
+// (cap 0x15). Windows pci.sys clears the FPB routing vectors on PnP disable,
+// so a GPU behind the bridge loses BAR0 decode even after the endpoint CMD
+// MEM+BME bits are restored (issue #522). These helpers snapshot the vectors
+// through FPBVAC/FPBVAD before disable and restore only changed entries after
+// disable, with read-back verification.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FpbVectorEntry {
+    select: u8,
+    offset: u8,
+    value: u32,
+}
+
+#[derive(Clone, Debug)]
+struct FpbBridgeSnapshot {
+    bdf: (u32, u32, u32),
+    id: u32,
+    cap_off: u32,
+    caps: u32,
+    vac: u32,
+    vectors: Vec<FpbVectorEntry>,
+}
+
+/// DWORD offsets to snapshot/restore for the supported FPB vector mechanisms.
+/// Cap bits 0..2 enable RID / MEM Low / MEM High (bits 3..7 are NumSecDev and
+/// do not size the vector tables); their size codes (bits 8..10, 16..18,
+/// 24..26) are 0..=5 => 256 bits..8 Kbit (8..=256 DWORDs).
+fn fpb_vector_plan(caps: u32) -> Result<Vec<(u8, u8)>, String> {
+    let mut out = Vec::new();
+    for select in 0u8..=2 {
+        if caps & (1 << select) == 0 {
+            continue;
+        }
+        let code = (caps >> (8 + 8 * select as u32)) & 0x7;
+        if code > 5 {
+            return Err(format!(
+                "FPB select {select} advertises reserved vector size code {code} (caps={caps:#010x})"
+            ));
+        }
+        let dwords = 8u32 << code;
+        for offset in 0..dwords {
+            out.push((select, offset as u8));
+        }
+    }
+    Ok(out)
+}
+
+/// FPBVAC value: preserve reserved bits, set VectorSelect [15:14] and
+/// VectorAccessOffset [7:0].
+fn fpb_vac_select(vac: u32, select: u8, offset: u8) -> u32 {
+    (vac & !0x0000_c0ff) | (((select as u32) & 0x3) << 14) | (offset as u32)
+}
+
+fn fpb_capture_on(
+    bdf: (u32, u32, u32),
+    cap_off: u32,
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+) -> Result<Option<FpbBridgeSnapshot>, String> {
+    if cap_off + 0x24 > 0x100 {
+        return Err(format!(
+            "FPB cap at {cap_off:#x} does not fit in standard config space"
+        ));
+    }
+    if rd(cap_off) & 0xff != 0x15 {
+        return Err(format!("FPB cap signature mismatch at {cap_off:#x}"));
+    }
+    let caps = rd(cap_off + 0x04);
+    let plan = fpb_vector_plan(caps)?;
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    let vac_orig = rd(cap_off + 0x1c);
+    let mut vectors = Vec::with_capacity(plan.len());
+    let mut err: Option<String> = None;
+    for (select, offset) in plan {
+        let want = fpb_vac_select(vac_orig, select, offset);
+        wr(cap_off + 0x1c, want);
+        let vac_rb = rd(cap_off + 0x1c);
+        if (vac_rb & 0x0000_c0ff) != (want & 0x0000_c0ff) {
+            err = Some(format!(
+                "FPB VAC select {select}/{offset} write {want:#010x} readback {vac_rb:#010x}"
+            ));
+            break;
+        }
+        vectors.push(FpbVectorEntry {
+            select,
+            offset,
+            value: rd(cap_off + 0x20),
+        });
+    }
+    wr(cap_off + 0x1c, vac_orig);
+    let vac_back = rd(cap_off + 0x1c);
+    if let Some(e) = err {
+        return Err(e);
+    }
+    if vac_back != vac_orig {
+        return Err(format!(
+            "FPB VAC restore {vac_orig:#010x} readback {vac_back:#010x}"
+        ));
+    }
+    Ok(Some(FpbBridgeSnapshot {
+        bdf,
+        id: rd(0),
+        cap_off,
+        caps,
+        vac: vac_orig,
+        vectors,
+    }))
+}
+
+fn fpb_restore_on(
+    snap: &FpbBridgeSnapshot,
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let id = rd(0);
+    if id != snap.id {
+        return Err(format!(
+            "config ID changed {:#010x} -> {:#010x}",
+            snap.id, id
+        ));
+    }
+    if rd(snap.cap_off) & 0xff != 0x15 {
+        return Err(format!("FPB cap missing at {:#x}", snap.cap_off));
+    }
+    let caps_now = rd(snap.cap_off + 0x04);
+    if caps_now != snap.caps {
+        return Err(format!(
+            "FPB capabilities changed {:#010x} -> {:#010x}",
+            snap.caps, caps_now
+        ));
+    }
+    let vac_now = rd(snap.cap_off + 0x1c);
+    let mut changed = 0usize;
+    for v in &snap.vectors {
+        let want = fpb_vac_select(vac_now, v.select, v.offset);
+        wr(snap.cap_off + 0x1c, want);
+        let vac_rb = rd(snap.cap_off + 0x1c);
+        if (vac_rb & 0x0000_c0ff) != (want & 0x0000_c0ff) {
+            return Err(format!(
+                "FPB VAC select {}/{} write {want:#010x} readback {vac_rb:#010x}",
+                v.select, v.offset
+            ));
+        }
+        let cur = rd(snap.cap_off + 0x20);
+        if cur == v.value {
+            continue;
+        }
+        wr(snap.cap_off + 0x20, v.value);
+        let rb = rd(snap.cap_off + 0x20);
+        if rb != v.value {
+            return Err(format!(
+                "FPB vector select={} offset={} restore {:#010x} -> {:#010x} readback {:#010x}",
+                v.select, v.offset, cur, v.value, rb
+            ));
+        }
+        lines.push(format!(
+            "ECAM-FPB-RESTORE upstream {} cap@{:#x} sel={:#x}: {:#010x} -> {:#010x} (rb={:#010x})",
+            bdf_str(snap.bdf),
+            snap.cap_off,
+            want,
+            cur,
+            v.value,
+            rb
+        ));
+        changed += 1;
+    }
+    wr(snap.cap_off + 0x1c, snap.vac);
+    let vac_rb = rd(snap.cap_off + 0x1c);
+    if vac_rb != snap.vac {
+        return Err(format!(
+            "FPB VAC restore {:#010x} readback {vac_rb:#010x}",
+            snap.vac
+        ));
+    }
+    if changed == 0 {
+        lines.push(format!(
+            "ECAM-FPB: upstream {} cap@{:#x} vectors unchanged (0 restored; VAC {:#010x})",
+            bdf_str(snap.bdf),
+            snap.cap_off,
+            snap.vac
+        ));
+    } else {
+        lines.push(format!(
+            "ECAM-FPB-RESTORE upstream {} cap@{:#x}: {changed} vector dword(s) restored; VAC {vac_now:#010x} -> {:#010x} (rb {vac_rb:#010x})",
+            bdf_str(snap.bdf),
+            snap.cap_off,
+            snap.vac
+        ));
+    }
+    Ok(())
+}
+
+/// Snapshot FPB vectors on every PCIe bridge above the GPU. Call before a
+/// PnP disable that can clear routing vectors (issue #522). Non-FPB parents
+/// and unreadable ancestors are skipped; an FPB bridge whose vectors cannot
+/// be read/restored fails closed.
+fn capture_parent_fpb_snapshots(
+    drv: &dyn Phys,
+    devinst: u32,
+) -> Result<Vec<FpbBridgeSnapshot>, String> {
+    let mut out = Vec::new();
+    for pbdf in parent_chain_bdfs(devinst) {
+        let pwin = match ecam_config_window(drv, pbdf) {
+            Ok(w) => w,
+            Err(_) => continue,
+        };
+        let prd = |off: u32| pwin.read32(off);
+        let pwr = |off: u32, v: u32| pwin.write32(off, v);
+        let pcfg = read_pci_cfg_view(pbdf, &prd);
+        if pcfg.id == 0xffff_ffff || pcfg.id == 0 || (pcfg.id & 0xffff) == 0xffff {
+            continue;
+        }
+        if !pcfg.is_bridge() {
+            break;
+        }
+        let Some(cap_off) = find_cap_by_id(&prd, 0x15) else {
+            continue;
+        };
+        if let Some(snap) = fpb_capture_on(pbdf, cap_off, &prd, &pwr)? {
+            let nonzero = snap.vectors.iter().filter(|v| v.value != 0).count();
+            println!(
+                "  FPB-SNAPSHOT upstream {} cap@{:#x} caps={:#010x}: {} vector dword(s), {} nonzero",
+                bdf_str(pbdf),
+                cap_off,
+                snap.caps,
+                snap.vectors.len(),
+                nonzero
+            );
+            out.push(snap);
+        }
+    }
+    Ok(out)
+}
+
+/// True when a devnode instance ID belongs to the PCI bus enumerator.
+/// ACPI root-bridge / HAL ancestors can expose `CM_DRP_BUSNUMBER` and
+/// `CM_DRP_ADDRESS` with non-BDF meanings; issue #492 showed that turning
+/// those into raw ECAM reads can lock an older root complex (X79).
+fn pci_ancestor_id(id: &str) -> bool {
+    id.len() >= 4 && id[..4].eq_ignore_ascii_case("PCI\\")
+}
+
+/// Decode a PCI devnode's `(CM_DRP_BUSNUMBER, CM_DRP_ADDRESS)` pair.
+/// Windows encodes the PCI address as `(device << 16) | function`; any bit
+/// outside those fields is not a PCI function address and is refused rather
+/// than probed through ECAM.
+fn pci_bdf_from_props(bus: Option<u32>, addr: Option<u32>) -> Option<(u32, u32, u32)> {
+    let (b, a) = (bus?, addr?);
+    if b > 0xff || a & !0x001f_0007 != 0 {
+        return None;
+    }
+    Some((b, (a >> 16) & 0x1f, a & 0x7))
+}
+
+/// PCI parent devnode chain's BDFs, nearest first (CM_Get_Parent, same walk
+/// print_power_state uses for the root port). Stops at the first non-PCI
+/// ancestor instead of treating ACPI root-complex/HAL nodes as PCI functions.
 fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
     let mut out = Vec::new();
     let mut cur = devinst;
@@ -4924,15 +5187,17 @@ fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
         if unsafe { cm::CM_Get_Parent(&mut parent, cur, 0) } != cm::CR_SUCCESS {
             break;
         }
-        let (Some(b), Some(a)) = (
+        let Some(id) = cm_device_id(parent) else { break };
+        if !pci_ancestor_id(&id) {
+            break;
+        }
+        let Some(bdf) = pci_bdf_from_props(
             cm_dword(parent, cm::CM_DRP_BUSNUMBER),
             cm_dword(parent, cm::CM_DRP_ADDRESS),
         ) else {
             break;
         };
-        if b <= 0xff {
-            out.push((b, (a >> 16) & 0x1f, a & 0xf));
-        }
+        out.push(bdf);
         cur = parent;
     }
     out
@@ -5335,7 +5600,12 @@ fn rescue_pci_config_io(
 /// Restore MEM decode on a disabled GPU through ECAM: endpoint PMCSR/BAR0/CMD
 /// first, then upstream PCIe bridge command bits and window coverage. Only the
 /// target's own function and its 0x0604 bridge ancestors are ever written.
-fn ecam_rescue_card(drv: &dyn Phys, g: &Gpu, expected_bar0: u64) -> EcamRescueReport {
+fn ecam_rescue_card(
+    drv: &dyn Phys,
+    g: &Gpu,
+    expected_bar0: u64,
+    fpb_snapshots: &[FpbBridgeSnapshot],
+) -> EcamRescueReport {
     let mut lines = Vec::new();
     let Some(bdf) = g.bdf else {
         return EcamRescueReport::fail(
@@ -5371,6 +5641,7 @@ fn ecam_rescue_card(drv: &dyn Phys, g: &Gpu, expected_bar0: u64) -> EcamRescueRe
             }
         };
         let prd = |off: u32| pwin.read32(off);
+        let pwr = |off: u32, v: u32| pwin.write32(off, v);
         let pcfg = read_pci_cfg_view(pbdf, &prd);
         if pcfg.id == 0xffff_ffff || pcfg.id == 0 || (pcfg.id & 0xffff) == 0xffff {
             parent_error = Some(format!(
@@ -5420,6 +5691,17 @@ fn ecam_rescue_card(drv: &dyn Phys, g: &Gpu, expected_bar0: u64) -> EcamRescueRe
                 "DOES NOT cover BAR0 (warning; final BAR0 readback decides)"
             }
         ));
+        if let Some(snap) = fpb_snapshots.iter().find(|s| s.bdf == pbdf) {
+            if let Err(e) = fpb_restore_on(snap, &prd, &pwr, &mut lines) {
+                parent_error = Some(format!("upstream {} FPB restore failed: {e}", bdf_str(pbdf)));
+                break;
+            }
+        } else if find_cap_by_id(&prd, 0x15).is_some() {
+            lines.push(format!(
+                "ECAM-FPB: upstream {} has FPB cap but no pre-disable snapshot - routing vectors cannot be reconstructed",
+                bdf_str(pbdf)
+            ));
+        }
     }
     match parent_error {
         Some(e) => EcamRescueReport {
@@ -5458,7 +5740,7 @@ fn maybe_auto_rescue_dead_bar0(
         hx32(boot0),
         hxaddr(bar0)
     );
-    let rep = ecam_rescue_card(drv, g, bar0);
+    let rep = ecam_rescue_card(drv, g, bar0, &[]);
     for line in &rep.lines {
         println!("  {line}");
     }
@@ -7069,7 +7351,7 @@ fn read_pmcsr(drv: &dyn Phys, (bus, dev, func): (u32, u32, u32), did: Option<u16
         if hdr & 0xff == 0x01 {
             // PMCSR needs a version >= 2 capability (word PMCAP+2 bits [2:0]);
             // a non-zero power state is only meaningful once PME-capable
-            let ver = rd(p + 2) & 0x7;
+            let ver = (rd(p) >> 16) & 0x7;
             if ver >= 2 {
                 let raw = rd(p + 4);
                 out = Some((raw, raw & 0x3));
@@ -17799,6 +18081,15 @@ fn run_ovr_card_race(
                 "  device PnP: live (status={status:#010x} problem={problem}); disabling at stock OVR=0 with pnputil /disable-device ..."
             );
             print_ecam_dump(drv, g, "live");
+            let fpb_snapshots = match capture_parent_fpb_snapshots(drv, g.devinst) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!(
+                        "ovr-race REFUSED: FPB snapshot before disable failed: {e}; no OVR write was performed"
+                    );
+                    return 2;
+                }
+            };
             match disable_device_for_ovr_race(&g.id) {
                 Ok((st, prob)) => {
                     auto_disabled = true;
@@ -17822,7 +18113,7 @@ fn run_ovr_card_race(
                     hx32(rd(0)),
                     hx32(boot0)
                 );
-                let rep = ecam_rescue_card(drv, g, bar0);
+                let rep = ecam_rescue_card(drv, g, bar0, &fpb_snapshots);
                 for line in &rep.lines {
                     println!("  {line}");
                 }
@@ -18646,6 +18937,109 @@ mod tests {
         let mut bad_len = good.clone();
         bad_len[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(parse_mcfg_base(&bad_len, 1), None);
+    }
+
+    #[test]
+    fn parent_chain_rejects_non_pci_ancestors_and_bad_bdfs() {
+        assert!(pci_ancestor_id("PCI\\VEN_8086&DEV_0E04&SUBSYS_00000000&REV_07\\4&1&0&0010"));
+        assert!(!pci_ancestor_id("ACPI\\PNP0A08\\0"));
+        assert!(!pci_ancestor_id("ACPI_HAL\\PNP0C08\\0"));
+        assert!(!pci_ancestor_id("ROOT\\ACPI_HAL\\0000"));
+        assert!(!pci_ancestor_id(""));
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0002_0000)), Some((0, 2, 0)));
+        assert_eq!(pci_bdf_from_props(Some(1), Some(0x0000_0000)), Some((1, 0, 0)));
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0000_0007)), Some((0, 0, 7)));
+        // out-of-range bus, function bit 3, device bit 5, and high junk bits
+        // must never become an ECAM address.
+        assert_eq!(pci_bdf_from_props(Some(0x100), Some(0)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0000_0008)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0020_0000)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0xffff_ffff)), None);
+        assert_eq!(pci_bdf_from_props(None, Some(0)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), None), None);
+    }
+
+    #[test]
+    fn fpb_plan_and_vac_match_barlow_ridge_caps() {
+        let caps = 0x0001_0207u32;
+        let plan = fpb_vector_plan(caps).unwrap();
+        assert_eq!(plan.len(), 56);
+        assert_eq!(plan.iter().filter(|(s, _)| *s == 0).count(), 32);
+        assert_eq!(plan.iter().filter(|(s, _)| *s == 1).count(), 16);
+        assert_eq!(plan.iter().filter(|(s, _)| *s == 2).count(), 8);
+        assert!(plan.contains(&(1, 5)));
+        assert!(plan.contains(&(2, 6)));
+        assert!(plan.contains(&(2, 7)));
+        assert_eq!(fpb_vac_select(0x0000_400f, 1, 5), 0x4005);
+        assert_eq!(fpb_vac_select(0x0000_400f, 2, 7), 0x8007);
+        // A cap with only RID + MEM Low supported emits no MEM High offsets.
+        let p2 = fpb_vector_plan(0x0000_0003).unwrap();
+        assert_eq!(p2.len(), 16);
+        assert!(p2.iter().all(|(s, _)| *s <= 1));
+        // Reserved size codes must fail closed rather than silently truncate.
+        assert!(fpb_vector_plan(0x0000_0701).is_err());
+    }
+
+    #[test]
+    fn fpb_capture_and_restore_round_trip() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        let cfg = RefCell::new(vec![0u32; 256]);
+        {
+            let mut c = cfg.borrow_mut();
+            c[0] = 0x5786_8086; // bridge ID
+            c[0x50 / 4] = 0x0000_0015; // FPB header, next=0
+            c[0x54 / 4] = 0x0001_0207; // caps (as in #522)
+            c[0x6c / 4] = 0x0000_400f; // FPBVAC
+        }
+        let vecs: RefCell<HashMap<(u8, u8), u32>> = RefCell::new(HashMap::from([
+            ((1, 5), 0x0080_ff00),
+            ((2, 6), 0xffff_ffff),
+            ((2, 7), 0xffff_ffff),
+        ]));
+        let rd = |off: u32| -> u32 {
+            if off == 0x70 {
+                let vac = cfg.borrow()[0x6c / 4];
+                let sel = ((vac >> 14) & 3) as u8;
+                let ofs = (vac & 0xff) as u8;
+                *vecs.borrow().get(&(sel, ofs)).unwrap_or(&0)
+            } else {
+                cfg.borrow()[(off / 4) as usize]
+            }
+        };
+        let wr = |off: u32, val: u32| {
+            if off == 0x6c {
+                cfg.borrow_mut()[0x6c / 4] = val;
+            } else if off == 0x70 {
+                let vac = cfg.borrow()[0x6c / 4];
+                let sel = ((vac >> 14) & 3) as u8;
+                let ofs = (vac & 0xff) as u8;
+                vecs.borrow_mut().insert((sel, ofs), val);
+            } else {
+                cfg.borrow_mut()[(off / 4) as usize] = val;
+            }
+        };
+        let bdf = (0x61, 0, 0);
+        let snap = fpb_capture_on(bdf, 0x50, &rd, &wr).unwrap().unwrap();
+        assert_eq!(snap.caps, 0x0001_0207);
+        assert_eq!(snap.vac, 0x400f);
+        assert_eq!(snap.vectors.len(), 56);
+        assert_eq!(cfg.borrow()[0x6c / 4], 0x400f);
+
+        // Simulate Windows pci.sys disable: selector moved, vectors cleared.
+        cfg.borrow_mut()[0x6c / 4] = 0x8007;
+        vecs.borrow_mut().insert((1, 5), 0x0080_0000);
+        vecs.borrow_mut().insert((2, 6), 0);
+        vecs.borrow_mut().insert((2, 7), 0);
+        let mut lines = Vec::new();
+        fpb_restore_on(&snap, &rd, &wr, &mut lines).unwrap();
+        let v = vecs.borrow();
+        assert_eq!(v.get(&(1, 5)), Some(&0x0080_ff00));
+        assert_eq!(v.get(&(2, 6)), Some(&0xffff_ffff));
+        assert_eq!(v.get(&(2, 7)), Some(&0xffff_ffff));
+        assert_eq!(cfg.borrow()[0x6c / 4], 0x400f);
+        assert!(lines.iter().any(|l| l.contains("ECAM-FPB-RESTORE upstream 61:00.0")));
+        assert!(lines.iter().any(|l| l.contains("sel=0x8006")));
     }
 
     // ---- ECAM rescue core (issue #472: CMD MEM/BME clear after PnP disable)
