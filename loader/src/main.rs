@@ -881,9 +881,11 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
-    // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. Marker-only and
-    // deliberately isolated from the existing CMP/TPC/WDATA arms. The core
-    // performs a strict PMC_BOOT_0 die gate and live-register preflight.
+    // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. Marker-only.
+    // This stage is independent of the ordinary TPC probe/edit stages: it
+    // touches the FBP3 + ROP/L2 slice3 shadow domain, while TPC edits target
+    // the GPC/PES/TPC shadow domain. The core performs a strict PMC_BOOT_0
+    // die gate and live-register preflight.
     let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
         if !cfg!(feature = "tx") {
             info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
@@ -897,12 +899,8 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
             return CardOutcome::NotAttempted;
         }
-        if cmp_fuse_plan.is_some()
-            || tpc_probe_plan.is_some()
-            || tpc_edit_plan.is_some()
-            || wdata_probe_plan
-        {
-            info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE, TPC probe/edit, and WDATA probe arms; zero writes, card skipped");
+        if cmp_fuse_plan.is_some() || wdata_probe_plan {
+            info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE and WDATA probe arms; TPC probe/edit may run in the same transaction; zero writes, card skipped");
             return CardOutcome::NotAttempted;
         }
         info!("FBP-ROP-EDIT: ARMED for 10de:{:04x} via \\tx-fbp-rop-unlock.txt (TU106 die-id 0x166 required at runtime; FBP3 bit3 + ROP/L2 bits6-7; FBIO/FBPA read-only; volatile Row-0/1 re-sense; no OTP)", g.device_id);
