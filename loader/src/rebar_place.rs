@@ -1444,7 +1444,7 @@ where
         &reloc_windows,
     );
     let mut fixed_layout_fallback = false;
-    if placement.is_none() && bar1resize {
+    if placement.is_none() && bar1resize && pinned.is_none() {
         if let Some(fallback_window) =
             known_bar1resize_window(gpu, g, &scan, &protos, crs_ceiling, demand)
         {
