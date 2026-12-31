@@ -1150,7 +1150,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     let mut refused_before_write = false;
                     let mut rolled_back = false;
                     let mut placed_info: Option<(u64, bool)> = None;
-                    if rebar_force {
+                    if rebar_force && !config::bar1resize() {
                         info!(
                             "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force \
                              ignores all rebar risk checks and forces the plain Stage A XVE \
@@ -1164,11 +1164,23 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_route,
                         );
                     } else if rebar_idx != 0
-                        && (config::rebar_realloc().is_some()
+                        && (config::bar1resize()
+                            || config::rebar_realloc().is_some()
                             || config::rebar_place_at_for(g).is_some())
                     {
-                        let realloc_mode = config::rebar_realloc()
-                            .unwrap_or(txini::RebarRealloc::BestEffort);
+                        // bar1resize is an opt-in selector for this XVE-backed
+                        // BAR1 + bridge-window placement path. It deliberately
+                        // takes precedence over rebar_force and never enters
+                        // the GPC/TPC unlock code. Keep the existing planner,
+                        // decode-quiesce dance, sibling relocation, readback,
+                        // and verified rollback; the XVE route remains the
+                        // sole ReBAR size/advertisement writer.
+                        let realloc_mode = if config::bar1resize() {
+                            txini::RebarRealloc::BestEffort
+                        } else {
+                            config::rebar_realloc()
+                                .unwrap_or(txini::RebarRealloc::BestEffort)
+                        };
                         let arm = rebar_place::run_arm(
                             &gpu,
                             g,
