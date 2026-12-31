@@ -41,9 +41,9 @@
 use alloc::vec::Vec;
 use core::mem;
 use log::info;
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::table::cfg::ConfigTableEntry;
-use uefi::{system, Status};
+use uefi::{system, Identify, ResultExt, Status};
 use uefi_raw::table::Header;
 
 use crate::pci::{FoundGpu, PciIo};
@@ -61,7 +61,7 @@ macro_rules! detail_log {
     };
 }
 use reswin::map::Window;
-use reswin::plan::{bar_base_fits_width, plan_placement_chain, ChainPlacement};
+use reswin::plan::{bar_base_fits_width, plan_placement_chain, ChainPlan, ChainPlacement, LevelPlan};
 use reswin::{aperture_from_idx, top_idx_from_adv};
 
 /// Outcome of the placement arm; the caller decides what flows on.
@@ -146,6 +146,109 @@ struct Saved {
     /// (spec, saved BAR low dword, saved BAR high dword, saved command
     /// when `owns_cmd`).
     sib: Vec<(SibSpec, u32, u32, Option<u16>)>,
+}
+
+
+#[derive(Clone, Copy)]
+struct CompanionHandle {
+    handle: uefi::Handle,
+    loc: (usize, usize, usize, usize),
+}
+
+struct CompanionState {
+    handle: uefi::Handle,
+    disconnected: bool,
+    command: u16,
+}
+
+fn find_bar1resize_companions(g: &FoundGpu) -> Option<[CompanionHandle; 2]> {
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)).ok()?;
+    let mut found: [Option<CompanionHandle>; 2] = [None, None];
+    for handle in handles.iter().copied() {
+        let Some(pci) = open_proto(handle) else { continue };
+        let Some(loc) = pci.get_location() else { continue };
+        if loc.0 != g.seg || loc.1 != g.bus || loc.2 != g.dev || !(loc.3 == 2 || loc.3 == 3) {
+            continue;
+        }
+        let id = pci.config_read_u32(0x00);
+        let expected = if loc.3 == 2 { 0x1ada } else { 0x1adb };
+        if id as u16 != 0x10de || (id >> 16) as u16 != expected {
+            return None;
+        }
+        let slot = if loc.3 == 2 { 0 } else { 1 };
+        found[slot] = Some(CompanionHandle { handle, loc });
+    }
+    Some([found[0]?, found[1]?])
+}
+
+/// Disconnect NVIDIA USB-C companion drivers, then leave their PCI command
+/// decode and bus mastering disabled. They are reconnected only on rollback.
+fn quiesce_bar1resize_companions(
+    companions: &[CompanionHandle; 2],
+) -> Option<(Vec<uefi::boot::ScopedProtocol<PciIo>>, Vec<CompanionState>)> {
+    let mut states = Vec::with_capacity(2);
+    for c in companions {
+        let status = boot::disconnect_controller(c.handle, None, None);
+        let disconnected = status.is_ok();
+        if !disconnected && status.status() != Status::NOT_FOUND {
+            restore_bar1resize_companions(Vec::new(), &states);
+            return None;
+        }
+        states.push(CompanionState { handle: c.handle, disconnected, command: 0 });
+    }
+
+    let mut protos = Vec::with_capacity(2);
+    for (i, c) in companions.iter().enumerate() {
+        let Some(pci) = open_proto(c.handle) else {
+            restore_bar1resize_companions(protos, &states);
+            return None;
+        };
+        let Some(loc) = pci.get_location() else {
+            drop(pci);
+            restore_bar1resize_companions(protos, &states);
+            return None;
+        };
+        let id = pci.config_read_u32(0x00);
+        let expected = if c.loc.3 == 2 { 0x1ada } else { 0x1adb };
+        if loc != c.loc || id as u16 != 0x10de || (id >> 16) as u16 != expected {
+            drop(pci);
+            restore_bar1resize_companions(protos, &states);
+            return None;
+        }
+        let command = pci.config_read_u16(0x04);
+        states[i].command = command;
+        pci.cfg_write_u16(0x04, command & !0x0007);
+        if pci.config_read_u16(0x04) & 0x0007 != 0 {
+            protos.push(pci);
+            restore_bar1resize_companions(protos, &states);
+            return None;
+        }
+        protos.push(pci);
+    }
+    Some((protos, states))
+}
+
+fn restore_bar1resize_companions(
+    protos: Vec<uefi::boot::ScopedProtocol<PciIo>>,
+    states: &[CompanionState],
+) {
+    for (i, pci) in protos.iter().enumerate() {
+        if let Some(state) = states.get(i) {
+            pci.cfg_write_u16(0x04, state.command);
+            let rb = pci.config_read_u16(0x04);
+            if rb != state.command {
+                info!("REBAR-PLACE: WARNING - companion command rollback mismatch {rb:#06x} != {:#06x}", state.command);
+            }
+        }
+    }
+    drop(protos);
+    for state in states.iter().rev() {
+        if state.disconnected {
+            if let Err(e) = boot::connect_controller(state.handle, &[], None, true) {
+                info!("REBAR-PLACE: WARNING - companion reconnect failed: {e:?}");
+            }
+        }
+    }
 }
 
 fn pci_at<'a>(protos: &'a [uefi::boot::ScopedProtocol<PciIo>], idx: usize) -> &'a PciIo {
@@ -857,16 +960,129 @@ fn rollback_after_commit(
 }
 
 type GcdDescribe = unsafe extern "efiapi" fn(u64, *mut GcdDescriptor) -> Status;
+type GcdAllocate = unsafe extern "efiapi" fn(
+    u32, u32, u64, u64, *mut u64, uefi::Handle, uefi::Handle,
+) -> Status;
+type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
+
+const BAR1RESIZE_BAR3_BASE: u64 = 0x0000_0041_fe00_0000;
+const BAR1RESIZE_BAR1_BASE: u64 = 0x0000_0042_0000_0000;
+const BAR1RESIZE_BAR3_SIZE: u64 = 0x0000_0000_0200_0000;
+const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
+const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
+
+/// Validate the fixed ZBook G6 / Quadro RTX 3000 BAR1-resize window.
+/// This is not a planner ceiling: bar1resize uses this exact window and
+/// refuses unless the GPU/root-port identity, host decode, and free GCD
+/// descriptor all cover it.
+fn known_bar1resize_window(
+    gpu: &crate::tx::TxGpu,
+    g: &FoundGpu,
+    scan: &crate::platform::PlacementScan,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    crs_ceiling: Option<Window>,
+    demand: u64,
+) -> Option<Window> {
+    if demand != BAR1RESIZE_BAR1_SIZE
+        || g.device_id != 0x1f36
+        || (g.seg, g.bus, g.dev, g.fun) != (0, 1, 0, 0)
+        || scan.chain.len() != 1
+        || protos.is_empty()
+    {
+        return None;
+    }
+    let root = pci_at(protos, 0);
+    if root.get_location() != Some((0, 0, 1, 0))
+        || root.config_read_u16(0x00) != 0x8086
+        || root.config_read_u16(0x02) != 0x1901
+        || gpu.pci.config_read_u16(0x00) != 0x10de
+        || gpu.pci.config_read_u16(0x02) != 0x1f36
+    {
+        return None;
+    }
+
+    let window = Window::from_start_len(BAR1RESIZE_BAR3_BASE, BAR1RESIZE_BRIDGE_WINDOW_SIZE)?;
+    let host_decodes_it = scan.host_pools.iter().any(|p| p.contains_window(&window))
+        || crs_ceiling.is_some_and(|p| p.contains_window(&window));
+    if !host_decodes_it {
+        info!(
+            "REBAR-PLACE: fixed-layout preflight failed - host decode does not contain {:?}",
+            window
+        );
+        return None;
+    }
+    let Some((_, free)) = gcd_free_at(window.start) else {
+        info!("REBAR-PLACE: known-layout fallback unavailable - no free GCD MMIO descriptor at {:#x}", window.start);
+        return None;
+    };
+    if !free.contains_window(&window) {
+        info!(
+            "REBAR-PLACE: known-layout fallback unavailable - GCD free range {:?} does not contain {:?}",
+            free, window
+        );
+        return None;
+    }
+    Some(window)
+}
+
+/// Reserve a dedicated BAR1 expansion window at its exact base in GCD before
+/// touching PCI configuration. AllocateAddress=2, MemoryMappedIo=3 (the PI
+/// EFI_GCD_MEMORY_TYPE enum; 1 is Reserved); alignment is supplied by the
+/// caller (1 MiB for generic bridge windows, 32 MiB for the known ZBook
+/// fallback). Keep it after a successful XVE pair; release on every verified
+/// rollback path.
+fn gcd_reserve_exact(base: u64, length: u64, alignment: u64, device: uefi::Handle) -> bool {
+    let Some((allocate, free)) = gcd_allocate_services() else {
+        info!("REBAR-PLACE: REFUSED - DXE GCD allocate/free services unavailable; zero PCI writes");
+        return false;
+    };
+    let mut actual = base;
+    // SAFETY: the DXE Services table was signature/size checked by
+    // gcd_allocate_services; arguments follow EFI_DXE_SERVICES.
+    let status = unsafe {
+        allocate(2, reswin::gcd::MEMORY_MAPPED_IO, alignment, length, &mut actual, boot::image_handle(), device)
+    };
+    if status != Status::SUCCESS || actual != base {
+        info!(
+            "REBAR-PLACE: REFUSED - GCD exact reservation {base:#x}+{length:#x} failed: {status:?}, returned {actual:#x}; zero PCI writes"
+        );
+        if status == Status::SUCCESS {
+            // SAFETY: same validated DXE Services table; undo unexpected allocation.
+            let free_status = unsafe { free(actual, length) };
+            if free_status != Status::SUCCESS {
+                info!("REBAR-PLACE: CRITICAL - could not release unexpected GCD allocation {actual:#x}+{length:#x}: {free_status:?}");
+                halt_unrecoverable();
+            }
+        }
+        return false;
+    }
+    info!("REBAR-PLACE: GCD exact reservation PASS base={base:#x} length={length:#x} alignment=2^{alignment}");
+    true
+}
+
+fn gcd_release_exact(base: u64, length: u64) {
+    let Some((_, free)) = gcd_allocate_services() else {
+        info!("REBAR-PLACE: CRITICAL - GCD free service disappeared while releasing fallback reservation");
+        halt_unrecoverable();
+    };
+    // SAFETY: same validated DXE Services table; releases our exact allocation.
+    let status = unsafe { free(base, length) };
+    if status != Status::SUCCESS {
+        info!("REBAR-PLACE: CRITICAL - GCD fallback reservation release failed: {status:?}; halting");
+        halt_unrecoverable();
+    }
+    info!("REBAR-PLACE: GCD placement reservation released after verified rollback");
+}
 
 /// Prefix of PI `EFI_DXE_SERVICES` through `GetMemorySpaceDescriptor`.
-/// Only the read-only `describe` slot is called; the other slots stay
-/// opaque pointers so the layout is checked below.
+/// The normal planner uses the read-only `describe` slot; the narrowly
+/// gated known-layout fallback additionally uses Allocate/FreeMemorySpace.
 #[repr(C)]
 struct DxeServicesPrefix {
     header: Header,
     _add_memory_space: usize,
-    _allocate_memory_space: usize,
-    _free_memory_space: usize,
+    allocate: Option<GcdAllocate>,
+    free: Option<GcdFree>,
     _remove_memory_space: usize,
     describe: Option<GcdDescribe>,
 }
@@ -898,6 +1114,28 @@ fn gcd_describe_service() -> Option<GcdDescribe> {
         // copy only the optional function pointer out.
         let table = unsafe { &*address.cast::<DxeServicesPrefix>() };
         table.describe
+    })
+}
+
+fn gcd_allocate_services() -> Option<(GcdAllocate, GcdFree)> {
+    system::with_config_table(|tables| {
+        let entry = tables
+            .iter()
+            .find(|entry| entry.guid == ConfigTableEntry::DXE_SERVICES_GUID)?;
+        let address = entry.address;
+        if address.is_null() || !address.cast::<DxeServicesPrefix>().is_aligned() {
+            return None;
+        }
+        // SAFETY: validate the common header before reading DXE Services slots.
+        let header = unsafe { &*address.cast::<Header>() };
+        if header.signature != u64::from_le_bytes(*b"DXE_SERV")
+            || (header.size as usize) < mem::size_of::<DxeServicesPrefix>()
+        {
+            return None;
+        }
+        // SAFETY: the validated prefix contains the Allocate/Free slots.
+        let table = unsafe { &*address.cast::<DxeServicesPrefix>() };
+        Some((table.allocate?, table.free?))
     })
 }
 
@@ -969,6 +1207,7 @@ pub(crate) fn run_arm<F>(
     size_idx: u8,
     adv_field: u8,
     mode: txini::RebarRealloc,
+    bar1resize: bool,
     pair: F,
 ) -> ArmResult
 where
@@ -1013,7 +1252,7 @@ where
     };
 
     let pinned = crate::config::rebar_place_at_for(g);
-    if mode == txini::RebarRealloc::ShiftOnly && pinned.is_some() {
+    if !bar1resize && mode == txini::RebarRealloc::ShiftOnly && pinned.is_some() {
         info!(
             "REBAR-PLACE: REFUSED - rebar_place_at is an expansion ceiling but \
              rebar_realloc = shift-only forbids parent-window expansion; zero writes"
@@ -1032,12 +1271,21 @@ where
         .map(|(_, _, len, _)| len)
         .unwrap_or(0);
     let bar1 = Window::from_start_len(base_now, len_now.max(1));
-    let scan = crate::platform::placement_scan(g, bar1);
+    let mut scan = crate::platform::placement_scan(g, bar1);
+    let bar1resize_companions = if bar1resize {
+        let Some(companions) = find_bar1resize_companions(g) else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - NVIDIA xHCI .2 / UCSI .3 identities not found; zero writes");
+            return refused();
+        };
+        scan.behind_bars.retain(|b| !companions.iter().any(|c| c.loc == (b.seg, b.bus, b.dev, b.fun)));
+        scan.bar_map_trusted = scan.behind_bars.iter().all(|b| b.type_ok);
+        Some(companions)
+    } else { None };
     let pool = crate::platform::effective_pool(&scan.chain);
     if !scan.bar_map_trusted {
         info!(
-            "REBAR-PLACE: REFUSED - BAR bookkeeping/config walk cross-check failed (unexpected \
-             live type bits); the sibling relocation offset is untrusted; zero writes"
+            "REBAR-PLACE: REFUSED - a BAR behind the target GPU parent failed the \
+             bookkeeping/config walk cross-check; its sibling relocation offset is untrusted; zero writes"
         );
         return refused();
     }
@@ -1324,16 +1572,136 @@ where
     );
 
     let reloc_windows: Vec<Window> = scan.behind_bars.iter().map(|b| b.win).collect();
-    let mut placement = plan_placement_chain(
-        bar1,
-        demand,
-        &chain_windows,
-        &scan.used,
-        ceiling,
-        &scan.avoid,
-        &reloc_windows,
-    );
-    if placement.is_none() && gcd_active {
+    let (mut placement, mut fixed_layout_fallback) = if bar1resize {
+        // Dedicated BAR1-resize mode is deliberately NOT a planner mode.
+        // Use the operator's fixed ZBook G6 layout verbatim; do not call
+        // plan_placement_chain() or allow it to choose alternate addresses.
+        let Some(fixed_window) =
+            known_bar1resize_window(gpu, g, &scan, &protos, crs_ceiling, demand)
+        else {
+            info!(
+                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected layout is not host-decode/GCD-backed; planner bypassed, zero writes"
+            );
+            return refused();
+        };
+        let Some(old_parent) = scan.chain.first().and_then(|b| b.prefetch) else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - immediate parent has no live prefetchable window; planner bypassed, zero writes");
+            return refused();
+        };
+        let Some(bar1_target) =
+            Window::from_start_len(BAR1RESIZE_BAR1_BASE, BAR1RESIZE_BAR1_SIZE)
+        else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - configured BAR1 range overflows; planner bypassed, zero writes");
+            return refused();
+        };
+        let Some(bar3_target) =
+            Window::from_start_len(BAR1RESIZE_BAR3_BASE, BAR1RESIZE_BAR3_SIZE)
+        else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - configured BAR3 range overflows; planner bypassed, zero writes");
+            return refused();
+        };
+        if scan.chain.len() != 1
+            || !fixed_window.contains_window(&bar1_target)
+            || !fixed_window.contains_window(&bar3_target)
+            || encode_prefetch_window(fixed_window).is_none()
+        {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected single-parent fixed geometry is invalid; planner bypassed, zero writes");
+            return refused();
+        }
+
+        // The only endpoint BAR this fixed layout is designed to move is
+        // the GPU's 32 MiB prefetchable BAR3 (config offset 0x1c). Refuse
+        // if firmware bookkeeping does not identify that exact resource.
+        let gpu_loc = (g.seg, g.bus, g.dev, g.fun);
+        let bar3_matches: Vec<_> = scan.behind_bars.iter().filter(|b| {
+            (b.seg, b.bus, b.dev, b.fun) == gpu_loc
+                && b.off_lo == 0x1c
+                && b.g64
+                && b.prefetchable
+                && b.win.len() == BAR1RESIZE_BAR3_SIZE
+        }).collect();
+        if bar3_matches.len() != 1 {
+            info!(
+                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected exactly one GPU BAR3 (cfg 0x1c, 64-bit, prefetchable, 32 MiB), found {}; planner bypassed, zero writes",
+                bar3_matches.len()
+            );
+            return refused();
+        }
+        let bar3 = bar3_matches[0];
+
+        // The live BAR1 aperture is itself an endpoint BAR behind this
+        // parent. It is the resource being enlarged, so it must not be
+        // mistaken for an unrelated occupant when checking the old
+        // parent window. Require an exact BAR1 provenance match before
+        // exempting it; every other overlapping endpoint BAR still
+        // causes a fail-closed refusal.
+        let Some(current_bar1) = bar1 else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current BAR1 range is invalid; planner bypassed, zero writes");
+            return refused();
+        };
+        // placement_scan deliberately excludes the target BAR1 from
+        // behind_bars: it is passed separately as target_bar1 to scan().
+        // Its provenance is therefore the target GPU's live config-space
+        // BAR1 snapshot above, not a behind_bars entry. Requiring it in
+        // behind_bars makes every valid target BAR1 look missing.
+        if !old_parent.contains_window(&bar3.win)
+            || !old_parent.contains_window(&current_bar1)
+            || scan.behind_bars.iter().any(|b| {
+                let is_target_gpu_bar = (b.seg, b.bus, b.dev, b.fun) == gpu_loc
+                    && ((b.off_lo == 0x14 && b.win == current_bar1)
+                        || (b.off_lo == 0x1c && b.win == bar3.win));
+                b.win.overlaps(&old_parent) && !is_target_gpu_bar
+            })
+        {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current parent contains an additional/unexpected endpoint BAR; fixed layout cannot preserve it, planner bypassed, zero writes");
+            return refused();
+        }
+
+        // Preserve every non-target occupant at its existing address. The
+        // expected parent window is intentionally only BAR3 + BAR1; if any
+        // other resource would be swallowed, refuse instead of relocating it.
+        if scan.used.iter().any(|w| *w != bar3.win && w.overlaps(&fixed_window))
+            || scan.avoid.iter().any(|w| w.overlaps(&fixed_window))
+        {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - fixed parent window overlaps another occupied/foreign resource; planner bypassed, zero writes");
+            return refused();
+        }
+
+        info!(
+            "REBAR-PLACE: FIXED BAR1RESIZE - planner bypassed; BAR3 {:#x}->{:#x} (32 MiB), BAR1 {:#x}->{:#x} (8 GiB), parent [{:#x},{:#x}]",
+            bar3.win.start,
+            BAR1RESIZE_BAR3_BASE,
+            base_now,
+            BAR1RESIZE_BAR1_BASE,
+            fixed_window.start,
+            fixed_window.end
+        );
+        (
+            Some(ChainPlacement::Expand(ChainPlan {
+                base: BAR1RESIZE_BAR1_BASE,
+                levels: alloc::vec![LevelPlan {
+                    old: Some(old_parent),
+                    new: fixed_window,
+                }],
+                reloc: alloc::vec![(bar3.win, BAR1RESIZE_BAR3_BASE)],
+            })),
+            true,
+        )
+    } else {
+        (
+            plan_placement_chain(
+                bar1,
+                demand,
+                &chain_windows,
+                &scan.used,
+                ceiling,
+                &scan.avoid,
+                &reloc_windows,
+            ),
+            false,
+        )
+    };
+    if !bar1resize && placement.is_none() && gcd_active {
         if let Some(fb) = fallback_ceiling {
             let retry = plan_placement_chain(
                 bar1,
@@ -1495,13 +1863,14 @@ where
                     }
                     let pair_res = pair();
                     match pair_res {
-                        Ok(()) => ArmResult {
+                        Ok(()) => {
+                            ArmResult {
                             outcome: Outcome::Placed {
                                 base,
                                 expanded: false,
                             },
                             pair: Some(Ok(())),
-                        },
+                        }},
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, false);
                             ArmResult {
@@ -1680,15 +2049,73 @@ where
                 }
             }
             let bridges_changed = levels.iter().any(|l| l.changed);
+            let gcd_reservation = if bar1resize {
+                let reserve_window = plan.levels[0].new;
+                let Some((_, free)) = gcd_free_at(reserve_window.start) else {
+                    info!(
+                        "REBAR-PLACE: REFUSED - dedicated BAR1 expansion has no free GCD MMIO descriptor at {:#x}; zero PCI writes",
+                        reserve_window.start
+                    );
+                    return refused();
+                };
+                if !free.contains_window(&reserve_window) {
+                    info!(
+                        "REBAR-PLACE: REFUSED - final bridge window {:?} is not wholly free in GCD descriptor {:?}; zero PCI writes",
+                        reserve_window, free
+                    );
+                    return refused();
+                }
+                // PCI prefetchable windows are 1 MiB-granular. The known
+                // fallback is additionally 32 MiB-aligned by construction.
+                let alignment = if fixed_layout_fallback { 25 } else { 20 };
+                if !gcd_reserve_exact(
+                    reserve_window.start,
+                    reserve_window.len(),
+                    alignment,
+                    scan.chain[0].handle,
+                ) {
+                    return refused();
+                }
+                Some((reserve_window.start, reserve_window.len()))
+            } else {
+                None
+            };
+            let mut companion_protos = Vec::new();
+            let mut companion_states = Vec::new();
+            if let Some(companions) = bar1resize_companions.as_ref() {
+                let Some((opened, states)) = quiesce_bar1resize_companions(companions) else {
+                    if let Some((base, length)) = gcd_reservation { gcd_release_exact(base, length); }
+                    info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - could not disconnect/quiesce NVIDIA xHCI/UCSI companions; zero placement writes");
+                    return refused();
+                };
+                companion_protos = opened;
+                companion_states = states;
+            }
             match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
-                Err(DanceFail::ZeroWrite) => refused(),
-                Err(DanceFail::RolledBack) => ArmResult {
-                    outcome: Outcome::RolledBack,
-                    pair: None,
-                },
+                Err(DanceFail::ZeroWrite) => {
+                    restore_bar1resize_companions(companion_protos, &companion_states);
+                    if let Some((base, length)) = gcd_reservation {
+                        gcd_release_exact(base, length);
+                    }
+                    refused()
+                }
+                Err(DanceFail::RolledBack) => {
+                    restore_bar1resize_companions(companion_protos, &companion_states);
+                    if let Some((base, length)) = gcd_reservation {
+                        gcd_release_exact(base, length);
+                    }
+                    ArmResult {
+                        outcome: Outcome::RolledBack,
+                        pair: None,
+                    }
+                }
                 Ok(saved) => {
                     if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                        restore_bar1resize_companions(companion_protos, &companion_states);
+                        if let Some((base, length)) = gcd_reservation {
+                            gcd_release_exact(base, length);
+                        }
                         return ArmResult {
                             outcome: Outcome::RolledBack,
                             pair: None,
@@ -1696,15 +2123,22 @@ where
                     }
                     let pair_res = pair();
                     match pair_res {
-                        Ok(()) => ArmResult {
+                        Ok(()) => {
+                            info!("REBAR-PLACE: NVIDIA xHCI .2 and UCSI .3 remain disconnected with IO/MEM/BME disabled for Windows re-enumeration");
+                            drop(companion_protos);
+                            ArmResult {
                             outcome: Outcome::Placed {
                                 base: plan.base,
                                 expanded: true,
                             },
                             pair: Some(Ok(())),
-                        },
+                        }},
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                            restore_bar1resize_companions(companion_protos, &companion_states);
+                            if let Some((base, length)) = gcd_reservation {
+                                gcd_release_exact(base, length);
+                            }
                             ArmResult {
                                 outcome: Outcome::RolledBack,
                                 pair: Some(Err(e)),
