@@ -1108,11 +1108,11 @@ pub struct TxAssets {
     /// live TPC registers. `None` = inert.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub tpc_edit: Option<crate::cmp_fuse_core::TpcEditOptions>,
-    /// Opt-in TU106 FBP3 + ROP/L2 slice3 volatile shadow experiment.
-    /// FBIO/FBPA are audit-only; no OTP programming is performed.
+    /// Legacy marker for a fail-closed, read-only TU106 FBP/ROP audit.
+    /// The former partial memory-partition write experiment is disabled.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub fbp_rop_unlock: bool,
-    /// ROP/L2 slice3-only volatile shadow experiment; FBP3 target shadows untouched.
+    /// Legacy marker for a fail-closed, read-only ROP/L2 topology audit.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub rop_l2_unlock: bool,
     /// Digital-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe marker
@@ -2974,11 +2974,11 @@ pub fn run_transaction(
                     }
                 }
             }
-            // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. This is
-            // deliberately a separate marker arm, after the ordinary TPC
-            // stage, and its core refuses non-TU106 silicon before writes.
-            // A failed readback restores the three touched shadows, restores
-            // the stock signature here, and takes the canonical unwind.
+            // Legacy FBP/ROP marker arms are read-only and fail closed.
+            // The previous partial write path left FBPA/FBIO disabled and
+            // had no post-DevInit topology verification. The host audit
+            // captures GR_TOPO, RING_ENUM_FBP and per-FBP ROP/L2 STATUS,
+            // then refuses before any target write.
             if assets.fbp_rop_unlock {
                 if let Err(e) = crate::cmp_fuse_host::run_fbp_rop_edit(gpu) {
                     let meta = unsafe {
