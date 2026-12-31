@@ -1187,6 +1187,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_idx as u8,
                             rebar_adv as u8,
                             realloc_mode,
+                            config::bar1resize(),
                             || {
                                 tx::run_rebar_with_route(
                                     &gpu,
