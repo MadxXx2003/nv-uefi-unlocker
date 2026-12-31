@@ -1747,6 +1747,37 @@ mod tests {
     }
 
     #[test]
+    fn zbook_bar1resize_fallback_packs_bar3_before_8g_aperture() {
+        // The personal geforce-bar1-uefi reference layout: a 32 MiB BAR3
+        // immediately below an 8 GiB BAR1, inside an 8224 MiB parent
+        // prefetchable window. This is planner geometry only; the loader
+        // additionally gates the fallback on exact PCI identity, host
+        // decode, free GCD MMIO, and an exact GCD reservation.
+        let old_pf = Window::new(0xa000_0000, 0xb1ff_ffff).unwrap();
+        let old_bar1 = w(0xa000_0000, 256 << 20);
+        let old_bar3 = w32(0xb000_0000, 32);
+        let fallback = Window::from_start_len(0x41fe_0000_00, (8 << 30) + (32 << 20)).unwrap();
+        let got = plan_placement_chain(
+            Some(old_bar1),
+            8 << 30,
+            &[Some(old_pf)],
+            &[old_bar3],
+            Some(fallback),
+            &[],
+            &[old_bar3],
+        )
+        .expect("validated fallback window must host BAR1 and BAR3");
+
+        let ChainPlacement::Expand(plan) = got else {
+            panic!("expected exact fallback expansion, got {got:?}");
+        };
+        assert_eq!(plan.base, 0x4200_0000_00);
+        assert_eq!(plan.levels.len(), 1);
+        assert_eq!(plan.levels[0].new, fallback);
+        assert_eq!(plan.reloc, alloc::vec![(old_bar3, 0x41fe_0000_00)]);
+    }
+
+    #[test]
     fn chain_single_level_preserves_peer_bridge_window_in_pool() {
         // P2: a peer bridge window inside the pool is NOT an endpoint BAR;
         // the single-level chain planner keeps it fixed (never relocates
