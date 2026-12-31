@@ -4784,6 +4784,284 @@ fn record_tpc_edit_restore_failure(
     report.restore_failure_count = report.restore_failure_count.saturating_add(1);
 }
 
+/// Experimental TU106 FBP3 + ROP/L2-slice3 volatile shadow edit.
+///
+/// This deliberately uses only the documented Turing Row-0/1 re-sense path.
+/// FBIO and FBPA are sampled for audit but are never written. There is no
+/// guessed CTRL_OPT_ROP_L2 address: the known FBP CTRL shadow is the commit
+/// point, and the ROP/L2 STATUS readback decides whether its OPT edit took.
+pub const FUSE_OPT_FBP_DISABLE: u32 = 0x0002_1364;
+pub const FUSE_OPT_FBP_DEFECTIVE: u32 = 0x0002_15cc;
+pub const FUSE_OPT_FBP_DISABLE_CP: u32 = 0x0002_1234;
+pub const FUSE_CTRL_OPT_FBP: u32 = 0x0002_1938;
+pub const FUSE_STATUS_OPT_FBP: u32 = 0x0002_1d38;
+pub const FUSE_OPT_ROP_L2_DISABLE: u32 = 0x0002_12c4;
+pub const FUSE_OPT_ROP_L2_DEFECTIVE: u32 = 0x0002_15e8;
+pub const FUSE_OPT_ROP_L2_DISABLE_CP: u32 = 0x0002_12e4;
+pub const FUSE_STATUS_OPT_ROP_L2_FBP3: u32 = 0x0002_1d7c;
+pub const FUSE_OPT_FBPA_DISABLE_AUDIT: u32 = 0x0002_1368;
+pub const FUSE_STATUS_FBPA_AUDIT: u32 = 0x0002_1c18;
+pub const FUSE_OPT_FBIO_DISABLE_AUDIT: u32 = 0x0002_136c;
+pub const FUSE_STATUS_FBIO_AUDIT: u32 = 0x0002_1c14;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FbpRopEditError {
+    UnsupportedDie,
+    Preflight,
+    WdataNonZero,
+    SenseFailed,
+    SenseTimeout,
+    ShadowRestore,
+    ShadowVerify,
+    TargetWrite,
+    TargetStatus,
+    AuditChanged,
+    RollbackFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FbpRopEditReport {
+    pub result: Result<(), FbpRopEditError>,
+    pub die_id: u32,
+    pub en_sw_before: u32,
+    pub fbp_disable_before: u32,
+    pub fbp_disable_after: u32,
+    pub fbp_ctrl_before: u32,
+    pub fbp_ctrl_after: u32,
+    pub fbp_status_before: u32,
+    pub fbp_status_after: u32,
+    pub rop_disable_before: u32,
+    pub rop_disable_after: u32,
+    pub rop_status_before: u32,
+    pub rop_status_after: u32,
+    pub fbio_disable_audit: u32,
+    pub fbio_status_audit: u32,
+    pub fbpa_disable_audit: u32,
+    pub fbpa_status_audit: u32,
+    pub shadows_restored: u32,
+    pub shadow_restore_failed: u32,
+    pub wdata: u32,
+}
+
+impl FbpRopEditReport {
+    fn new() -> Self {
+        Self {
+            result: Ok(()), die_id: 0, en_sw_before: 0,
+            fbp_disable_before: 0, fbp_disable_after: 0,
+            fbp_ctrl_before: 0, fbp_ctrl_after: 0,
+            fbp_status_before: 0, fbp_status_after: 0,
+            rop_disable_before: 0, rop_disable_after: 0,
+            rop_status_before: 0, rop_status_after: 0,
+            fbio_disable_audit: 0, fbio_status_audit: 0,
+            fbpa_disable_audit: 0, fbpa_status_audit: 0,
+            shadows_restored: 0, shadow_restore_failed: 0, wdata: 0,
+        }
+    }
+}
+
+fn execute_fbp_rop_edit(
+    io: &mut impl CmpIo,
+    shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    report: &mut FbpRopEditReport,
+) -> Result<(), FbpRopEditError> {
+    let boot0 = io.read32(0);
+    report.die_id = (boot0 >> 20) & 0xfff;
+    // TU106 only. This is intentionally narrower than the shared Turing TPC
+    // geometry and refuses every other die before any write.
+    if bad(boot0) || report.die_id != 0x166 {
+        return Err(FbpRopEditError::UnsupportedDie);
+    }
+
+    let ctrl = io.read32(FUSE_CTRL);
+    let dbg = io.read32(FUSE_DEBUGCTRL);
+    let en_sw = io.read32(FUSE_EN_SW_OVERRIDE);
+    let wdata = io.read32(FUSE_WDATA);
+    report.en_sw_before = en_sw;
+    report.wdata = wdata;
+
+    // All eight known TU10x gates are required. Do not probe/write target
+    // shadows unless the exact Turing fuse-shadow access path is open.
+    if !ALL_GATES.iter().all(|g| gate_open(io.read32(g.addr)))
+        || bad(ctrl)
+        || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE
+        || (ctrl & FUSE_CTRL_CMD_MASK) != 0
+        || bad(dbg)
+        || bad(en_sw)
+    {
+        return Err(FbpRopEditError::Preflight);
+    }
+    if wdata != 0 {
+        return Err(FbpRopEditError::WdataNonZero);
+    }
+
+    let fbp_opt = io.read32(FUSE_OPT_FBP_DISABLE);
+    let fbp_def = io.read32(FUSE_OPT_FBP_DEFECTIVE);
+    let fbp_cp = io.read32(FUSE_OPT_FBP_DISABLE_CP);
+    let fbp_ctrl = io.read32(FUSE_CTRL_OPT_FBP);
+    let fbp_status = io.read32(FUSE_STATUS_OPT_FBP);
+    let rop_opt = io.read32(FUSE_OPT_ROP_L2_DISABLE);
+    let rop_def = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
+    let rop_cp = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
+    let rop_status = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
+    // Audit-only resources: these values are read before and after and are
+    // never included in the write list.
+    let fbio_opt = io.read32(FUSE_OPT_FBIO_DISABLE_AUDIT);
+    let fbio_status = io.read32(FUSE_STATUS_FBIO_AUDIT);
+    let fbpa_opt = io.read32(FUSE_OPT_FBPA_DISABLE_AUDIT);
+    let fbpa_status = io.read32(FUSE_STATUS_FBPA_AUDIT);
+    if [fbp_opt, fbp_def, fbp_cp, fbp_ctrl, fbp_status,
+        rop_opt, rop_def, rop_cp, rop_status,
+        fbio_opt, fbio_status, fbpa_opt, fbpa_status].into_iter().any(bad) {
+        return Err(FbpRopEditError::Preflight);
+    }
+    // The requested experiment is exactly the observed state: FBP3 off,
+    // both ROP/L2 slice bits off, and neither resource marked defective or CP.
+    if (fbp_opt & 0x08) == 0
+        || (fbp_def & 0x08) != 0
+        || (fbp_cp & 0x08) != 0
+        || (fbp_status & 0x08) == 0
+        || (rop_opt & 0xc0) != 0xc0
+        || (rop_def & 0xc0) != 0
+        || (rop_cp & 0xc0) != 0
+        || (rop_status & 0x3) != 0x3
+    {
+        return Err(FbpRopEditError::Preflight);
+    }
+
+    report.fbp_disable_before = fbp_opt;
+    report.fbp_disable_after = fbp_opt;
+    report.fbp_ctrl_before = fbp_ctrl;
+    report.fbp_ctrl_after = fbp_ctrl;
+    report.fbp_status_before = fbp_status;
+    report.fbp_status_after = fbp_status;
+    report.rop_disable_before = rop_opt;
+    report.rop_disable_after = rop_opt;
+    report.rop_status_before = rop_status;
+    report.rop_status_after = rop_status;
+    report.fbio_disable_audit = fbio_opt;
+    report.fbio_status_audit = fbio_status;
+    report.fbpa_disable_audit = fbpa_opt;
+    report.fbpa_status_audit = fbpa_status;
+
+    for (index, slot) in shadows.iter_mut().enumerate() {
+        *slot = io.read32(FUSE_SHADOW_START + (index as u32) * 4);
+    }
+    io.write32(FUSE_DEBUGCTRL, dbg | FUSE_DEBUGCTRL_SENSE_ZERO);
+    let sense_dbg = io.read32(FUSE_DEBUGCTRL);
+    if sense_dbg != (dbg | FUSE_DEBUGCTRL_SENSE_ZERO) {
+        io.write32(FUSE_DEBUGCTRL, dbg);
+        return Err(FbpRopEditError::SenseFailed);
+    }
+    let (sense, trace) = fuse_sense_ctrl_at_trace(io, FUSE_CTRL, FUSE_WDATA);
+    io.write32(FUSE_DEBUGCTRL, dbg);
+    if io.read32(FUSE_DEBUGCTRL) != dbg {
+        return Err(FbpRopEditError::SenseFailed);
+    }
+    match sense {
+        Ok(()) => {}
+        Err(Error::WdataNonZero) => return Err(FbpRopEditError::WdataNonZero),
+        Err(Error::SenseTimeout) => return Err(FbpRopEditError::SenseTimeout),
+        Err(_) => return Err(FbpRopEditError::SenseFailed),
+    }
+    let _sense_trace = trace;
+
+    io.write32(FUSE_EN_SW_OVERRIDE, 1);
+    if io.read32(FUSE_EN_SW_OVERRIDE) != 1 {
+        return Err(FbpRopEditError::ShadowVerify);
+    }
+
+    // Restore every readable, overridable shadow after Row-0/1 re-sense.
+    // The two known non-overridable Row-0 words are observed, not rewritten.
+    let mut restored = 0u32;
+    let mut restore_failed = 0u32;
+    for (index, &pre) in shadows.iter().enumerate() {
+        let offset = FUSE_SHADOW_START + (index as u32) * 4;
+        if non_overridable_slot(offset).is_some() || bad(pre) {
+            continue;
+        }
+        if io.read32(offset) != pre {
+            io.write32(offset, pre);
+            if io.read32(offset) == pre {
+                restored = restored.saturating_add(1);
+            } else {
+                restore_failed = restore_failed.saturating_add(1);
+            }
+        }
+    }
+    report.shadows_restored = restored;
+    report.shadow_restore_failed = restore_failed;
+    if restore_failed != 0 {
+        return Err(FbpRopEditError::ShadowRestore);
+    }
+
+    // The only target writes: FBP3 OPT, ROP/L2 bits 6-7 OPT, and the known
+    // FBP CTRL commit shadow. No FBIO, FBPA, DEFECTIVE, CP, WDATA or OTP.
+    let want_fbp = fbp_opt & !0x08;
+    let want_rop = rop_opt & !0xc0;
+    let want_ctrl = fbp_ctrl & !0x08;
+    io.write32(FUSE_OPT_FBP_DISABLE, want_fbp);
+    io.write32(FUSE_OPT_ROP_L2_DISABLE, want_rop);
+    io.write32(FUSE_CTRL_OPT_FBP, want_ctrl);
+
+    for _ in 0..50 {
+        let fs = io.read32(FUSE_STATUS_OPT_FBP);
+        let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
+        if !bad(fs) && !bad(rs) && (fs & 0x08) == 0 && (rs & 0x3) == 0 {
+            break;
+        }
+        io.delay_us(100);
+    }
+
+    report.fbp_disable_after = io.read32(FUSE_OPT_FBP_DISABLE);
+    report.fbp_ctrl_after = io.read32(FUSE_CTRL_OPT_FBP);
+    report.fbp_status_after = io.read32(FUSE_STATUS_OPT_FBP);
+    report.rop_disable_after = io.read32(FUSE_OPT_ROP_L2_DISABLE);
+    report.rop_status_after = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
+    report.wdata = io.read32(FUSE_WDATA);
+
+    let fbio_after = (io.read32(FUSE_OPT_FBIO_DISABLE_AUDIT),
+                      io.read32(FUSE_STATUS_FBIO_AUDIT));
+    let fbpa_after = (io.read32(FUSE_OPT_FBPA_DISABLE_AUDIT),
+                      io.read32(FUSE_STATUS_FBPA_AUDIT));
+    if fbio_after != (fbio_opt, fbio_status) || fbpa_after != (fbpa_opt, fbpa_status) {
+        return Err(FbpRopEditError::AuditChanged);
+    }
+    if report.wdata != 0 {
+        return Err(FbpRopEditError::WdataNonZero);
+    }
+    if report.fbp_disable_after != want_fbp
+        || report.fbp_ctrl_after != want_ctrl
+        || report.rop_disable_after != want_rop
+        || bad(report.fbp_status_after)
+        || bad(report.rop_status_after)
+        || (report.fbp_status_after & 0x08) != 0
+        || (report.rop_status_after & 0x3) != 0
+    {
+        // Best-effort restoration of all three touched shadows. The caller
+        // treats any failure as a failed transaction and never retries.
+        io.write32(FUSE_OPT_FBP_DISABLE, fbp_opt);
+        io.write32(FUSE_OPT_ROP_L2_DISABLE, rop_opt);
+        io.write32(FUSE_CTRL_OPT_FBP, fbp_ctrl);
+        if io.read32(FUSE_OPT_FBP_DISABLE) != fbp_opt
+            || io.read32(FUSE_OPT_ROP_L2_DISABLE) != rop_opt
+            || io.read32(FUSE_CTRL_OPT_FBP) != fbp_ctrl
+        {
+            return Err(FbpRopEditError::RollbackFailed);
+        }
+        return Err(FbpRopEditError::TargetStatus);
+    }
+    Ok(())
+}
+
+pub fn run_fbp_rop_edit(
+    io: &mut impl CmpIo,
+    shadows: &mut [u32; FUSE_SHADOW_COUNT],
+) -> FbpRopEditReport {
+    let mut report = FbpRopEditReport::new();
+    report.result = execute_fbp_rop_edit(io, shadows, &mut report);
+    report
+}
+
 pub fn run_tpc_edit(
     io: &mut impl CmpIo,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
