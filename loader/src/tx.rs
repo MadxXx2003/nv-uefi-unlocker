@@ -2747,6 +2747,7 @@ pub fn run_transaction(
                     if assets.cmp_fuse.is_some()
                         || assets.tpc_probe.is_some()
                         || assets.tpc_edit.is_some()
+                        || assets.fbp_rop_unlock
                         || assets.wdata_probe
                     {
                         let meta = unsafe {
@@ -2944,6 +2945,7 @@ pub fn run_transaction(
         && assets.cmp_fuse.is_none()
         && assets.tpc_probe.is_none()
         && assets.tpc_edit.is_none()
+        && !assets.fbp_rop_unlock
     {
         gpu.pci.bar_write_u32(0, 0x0040_9650 as u64, 0xffff_ff8f);
         let plm_rb = gpu.pci.bar_read_u32(0, 0x0040_9650 as u64);
