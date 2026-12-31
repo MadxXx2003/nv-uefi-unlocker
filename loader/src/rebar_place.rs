@@ -1839,8 +1839,6 @@ where
                     let pair_res = pair();
                     match pair_res {
                         Ok(()) => {
-                            if bar1resize { info!("REBAR-PLACE: NVIDIA xHCI .2 and UCSI .3 remain disconnected with IO/MEM/BME disabled for Windows re-enumeration"); }
-                            drop(companion_protos);
                             ArmResult {
                             outcome: Outcome::Placed {
                                 base,
@@ -2112,7 +2110,7 @@ where
                         }},
                         Err(e) => {
                             rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
-                            restore_bar1resize_companions(&companion_protos, &companion_states);
+                            restore_bar1resize_companions(companion_protos, &companion_states);
                             if let Some((base, length)) = gcd_reservation {
                                 gcd_release_exact(base, length);
                             }
