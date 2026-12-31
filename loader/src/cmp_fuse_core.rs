@@ -4898,9 +4898,9 @@ fn restore_fbp_rop_targets(
     for _ in 0..50 {
         let fs = io.read32(FUSE_STATUS_OPT_FBP);
         let rs = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP3);
-        if !bad(fs) && !bad(rs)
-            && (fs & 0x08) == (fbp_status & 0x08)
+        if !bad(rs)
             && (rs & 0x3) == (rop_status & 0x3)
+            && (rop_only || (!bad(fs) && (fs & 0x08) == (fbp_status & 0x08)))
         {
             break;
         }
