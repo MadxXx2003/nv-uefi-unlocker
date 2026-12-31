@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - "fix/**"
+      - "personal/bar1resize-layout"
   workflow_dispatch:
 
 permissions:
