@@ -774,6 +774,9 @@ pub struct Resolved {
     /// Stage B reallocation policy (ini-only by design): `shift-only` or
     /// `best-effort` (see `RebarRealloc`).
     pub rebar_realloc: Option<RebarRealloc>,
+    /// Opt-in fixed NVIDIA VSEC BAR1/BAR3 layout transaction, ported from the
+    /// known-good GeForceBar1Uefi spec. It is independent of generic Stage B.
+    pub bar1resize: bool,
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
     /// (ini-only; implies best-effort Stage B). Unqualified default for
     /// all GPUs; per-GPU overrides live in `rebar_place_bdf`. Only pin a
@@ -879,6 +882,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         // Ini-only arms on purpose (the agitate_stage precedent): no
         // marker-file fast path for the Stage B reallocation policy.
         "rebar_realloc" => &[],
+        "bar1resize" => &[],
         "rebar_place_at" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
@@ -1488,6 +1492,7 @@ pub fn resolve(
                         _ => unreachable!("enum_value only returns listed values"),
                     });
             }
+            "bar1resize" => r.bar1resize = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_place_at" => {
                 // Accumulated after the loop (same multi-GPU map grammar
                 // as `rebar`).
