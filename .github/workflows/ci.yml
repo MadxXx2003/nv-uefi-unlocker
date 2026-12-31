@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, personal/bar1resize-layout]
   workflow_dispatch:
 
 permissions:
