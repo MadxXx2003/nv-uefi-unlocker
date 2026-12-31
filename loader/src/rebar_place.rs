@@ -862,6 +862,7 @@ type GcdAllocate = unsafe extern "efiapi" fn(
 ) -> Status;
 type GcdFree = unsafe extern "efiapi" fn(u64, u64) -> Status;
 
+const BAR1RESIZE_BAR3_BASE: u64 = 0x0000_0041_fe00_0000;
 const BAR1RESIZE_BAR1_SIZE: u64 = 0x0000_0002_0000_0000;
 const BAR1RESIZE_BRIDGE_WINDOW_SIZE: u64 = 0x0000_0002_0200_0000;
 
