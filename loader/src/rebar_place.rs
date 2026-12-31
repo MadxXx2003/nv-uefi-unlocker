@@ -1491,9 +1491,39 @@ where
             return refused();
         }
         let bar3 = bar3_matches[0];
+
+        // The live BAR1 aperture is itself an endpoint BAR behind this
+        // parent. It is the resource being enlarged, so it must not be
+        // mistaken for an unrelated occupant when checking the old
+        // parent window. Require an exact BAR1 provenance match before
+        // exempting it; every other overlapping endpoint BAR still
+        // causes a fail-closed refusal.
+        let Some(current_bar1) = bar1 else {
+            info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current BAR1 range is invalid; planner bypassed, zero writes");
+            return refused();
+        };
+        let bar1_matches: Vec<_> = scan.behind_bars.iter().filter(|b| {
+            (b.seg, b.bus, b.dev, b.fun) == gpu_loc
+                && b.off_lo == 0x14
+                && b.g64
+                && b.win == current_bar1
+        }).collect();
+        if bar1_matches.len() != 1 {
+            info!(
+                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected exactly one current GPU BAR1 (cfg 0x14, 64-bit, matching live range {:?}), found {}; planner bypassed, zero writes",
+                current_bar1,
+                bar1_matches.len()
+            );
+            return refused();
+        }
+
         if !old_parent.contains_window(&bar3.win)
+            || !old_parent.contains_window(&current_bar1)
             || scan.behind_bars.iter().any(|b| {
-                b.win.overlaps(&old_parent) && b.win != bar3.win
+                let is_target_gpu_bar = (b.seg, b.bus, b.dev, b.fun) == gpu_loc
+                    && ((b.off_lo == 0x14 && b.win == current_bar1)
+                        || (b.off_lo == 0x1c && b.win == bar3.win));
+                b.win.overlaps(&old_parent) && !is_target_gpu_bar
             })
         {
             info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current parent contains an additional/unexpected endpoint BAR; fixed layout cannot preserve it, planner bypassed, zero writes");
