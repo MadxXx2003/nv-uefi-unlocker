@@ -1502,21 +1502,11 @@ where
             info!("REBAR-PLACE: FIXED BAR1RESIZE REFUSED - current BAR1 range is invalid; planner bypassed, zero writes");
             return refused();
         };
-        let bar1_matches: Vec<_> = scan.behind_bars.iter().filter(|b| {
-            (b.seg, b.bus, b.dev, b.fun) == gpu_loc
-                && b.off_lo == 0x14
-                && b.g64
-                && b.win == current_bar1
-        }).collect();
-        if bar1_matches.len() != 1 {
-            info!(
-                "REBAR-PLACE: FIXED BAR1RESIZE REFUSED - expected exactly one current GPU BAR1 (cfg 0x14, 64-bit, matching live range {:?}), found {}; planner bypassed, zero writes",
-                current_bar1,
-                bar1_matches.len()
-            );
-            return refused();
-        }
-
+        // placement_scan deliberately excludes the target BAR1 from
+        // behind_bars: it is passed separately as target_bar1 to scan().
+        // Its provenance is therefore the target GPU's live config-space
+        // BAR1 snapshot above, not a behind_bars entry. Requiring it in
+        // behind_bars makes every valid target BAR1 look missing.
         if !old_parent.contains_window(&bar3.win)
             || !old_parent.contains_window(&current_bar1)
             || scan.behind_bars.iter().any(|b| {
