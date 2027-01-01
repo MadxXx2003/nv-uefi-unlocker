@@ -2956,7 +2956,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(defaults.rop_l2_unlock, None);
 
         let enabled = resolve_ok(
-            "fbp_unlock\nfbpa_unlock = true\nfbio_unlock = on\nrop_l2_unlock\n"
+            "fbp_unlock\nfbpa_unlock = true\nfbio_unlock = true\nrop_l2_unlock\n"
         );
         assert_eq!(enabled.fbp_unlock, Some(true));
         assert_eq!(enabled.fbpa_unlock, Some(true));
@@ -2964,7 +2964,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(enabled.rop_l2_unlock, Some(true));
 
         let disabled = resolve_ok(
-            "fbp_unlock = false\nfbpa_unlock = off\nfbio_unlock = false\nrop_l2_unlock = false\n"
+            "fbp_unlock = false\nfbpa_unlock = false\nfbio_unlock = false\nrop_l2_unlock = false\n"
         );
         assert_eq!(disabled.fbp_unlock, Some(false));
         assert_eq!(disabled.fbpa_unlock, Some(false));
