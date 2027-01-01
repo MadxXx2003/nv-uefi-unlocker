@@ -1108,13 +1108,10 @@ pub struct TxAssets {
     /// live TPC registers. `None` = inert.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub tpc_edit: Option<crate::cmp_fuse_core::TpcEditOptions>,
-    /// Legacy marker for a fail-closed, read-only TU106 FBP/ROP audit.
-    /// The former partial memory-partition write experiment is disabled.
+    /// Independent default-on TU106 FBP/FBPA/FBIO/ROP-L2 fuse-shadow edit.
+    /// One options value drives a single re-sense + full shadow restore pass.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
-    pub fbp_rop_unlock: bool,
-    /// Legacy marker for a fail-closed, read-only ROP/L2 topology audit.
-    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
-    pub rop_l2_unlock: bool,
+    pub fbp_rop_unlock: Option<crate::cmp_fuse_core::FbpRopEditOptions>,
     /// Digital-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe marker
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
@@ -2861,8 +2858,7 @@ pub fn run_transaction(
                     if assets.cmp_fuse.is_some()
                         || assets.tpc_probe.is_some()
                         || assets.tpc_edit.is_some()
-                        || assets.fbp_rop_unlock
-                        || assets.rop_l2_unlock
+                        || assets.fbp_rop_unlock.is_some()
                         || assets.wdata_probe
                     {
                         let meta = unsafe {
@@ -2974,30 +2970,17 @@ pub fn run_transaction(
                     }
                 }
             }
-            // Legacy FBP/ROP marker arms are read-only and fail closed.
-            // The previous partial write path left FBPA/FBIO disabled and
-            // had no post-DevInit topology verification. The host audit
-            // captures GR_TOPO, RING_ENUM_FBP and per-FBP ROP/L2 STATUS,
-            // then refuses before any target write.
-            if assets.fbp_rop_unlock {
-                if let Err(e) = crate::cmp_fuse_host::run_fbp_rop_edit(gpu) {
+            // Combined TU106 memory-partition edit: all selected FBP, FBPA,
+            // FBIO and ROP/L2 domains share one Row-0/1 sense, one 960-word
+            // shadow snapshot/restore, and one target verification/rollback.
+            if let Some(options) = assets.fbp_rop_unlock {
+                if let Err(e) = crate::cmp_fuse_host::run_fbp_rop_edit(gpu, options) {
                     let meta = unsafe {
                         core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
                     };
                     tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
                     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                    info!("TX: stock signature restored (FBP-ROP-EDIT failure unwind)");
-                    return Err(e);
-                }
-            }
-            if assets.rop_l2_unlock {
-                if let Err(e) = crate::cmp_fuse_host::run_rop_l2_edit(gpu) {
-                    let meta = unsafe {
-                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
-                    };
-                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
-                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                    info!("TX: stock signature restored (ROP-L2-ONLY failure unwind)");
+                    info!("TX: stock signature restored (FBP/FBPA/FBIO/ROP-L2 failure unwind)");
                     return Err(e);
                 }
             }
@@ -3071,8 +3054,7 @@ pub fn run_transaction(
         && assets.cmp_fuse.is_none()
         && assets.tpc_probe.is_none()
         && assets.tpc_edit.is_none()
-        && !assets.fbp_rop_unlock
-        && !assets.rop_l2_unlock
+        && assets.fbp_rop_unlock.is_none()
     {
         gpu.pci.bar_write_u32(0, 0x0040_9650 as u64, 0xffff_ff8f);
         let plm_rb = gpu.pci.bar_read_u32(0, 0x0040_9650 as u64);
