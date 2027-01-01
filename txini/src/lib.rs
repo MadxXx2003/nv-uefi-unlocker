@@ -775,6 +775,14 @@ pub struct Resolved {
     /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
     /// (`cmp_fuse_core::parse_tpc_edit_config`) validates it before any GPU
     /// write. Bare `tpc_unlock` means the safe `all-off` mode.
+    /// Independent TU106 memory-partition controls. Reverse-gated: absent
+    /// means enabled; explicit false or the matching tx-no-* marker opts
+    /// out of that single domain. The loader applies all selected domains in
+    /// one Row-0/1 sense + full fuse-shadow restore transaction.
+    pub fbp_unlock: Option<bool>,
+    pub fbpa_unlock: Option<bool>,
+    pub fbio_unlock: Option<bool>,
+    pub rop_l2_unlock: Option<bool>,
     pub tpc_unlock: Option<String>,
     /// Opt-in TPC lock-back selection (`tpc_lock` / `\tx-tpc-lock.txt`):
     /// explicit `GPCx.TPCy` positions to disable. Stored raw.
@@ -972,6 +980,10 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "msix" => &[],
         "rebar_cap" => &[],
         "sriov" => &[],
+        "fbp_unlock" => &["\\tx-no-fbp-unlock.txt"],
+        "fbpa_unlock" => &["\\tx-no-fbpa-unlock.txt"],
+        "fbio_unlock" => &["\\tx-no-fbio-unlock.txt"],
+        "rop_l2_unlock" => &["\\tx-no-rop-l2-unlock.txt"],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1716,6 +1728,10 @@ pub fn resolve(
             }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "cmp_gen3" => r.cmp_gen3 = flag_value(e, &mut errs).unwrap_or(false),
+            "fbp_unlock" => r.fbp_unlock = flag_value(e, &mut errs),
+            "fbpa_unlock" => r.fbpa_unlock = flag_value(e, &mut errs),
+            "fbio_unlock" => r.fbio_unlock = flag_value(e, &mut errs),
+            "rop_l2_unlock" => r.rop_l2_unlock = flag_value(e, &mut errs),
             "quadro" => r.quadro = flag_value(e, &mut errs),
             "ecc" => {
                 r.ecc = enum_value(e, &["sram", "full", "off", "stock"], &mut errs).and_then(|s| {
@@ -2930,6 +2946,45 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
     }
 
     // ---- Ampere/Ada + Turing Quadro feature override (default ON) -----
+
+    #[test]
+    fn memory_unlock_keys_default_on_and_fight_their_opt_out_markers() {
+        let defaults = resolve_ok("");
+        assert_eq!(defaults.fbp_unlock, None);
+        assert_eq!(defaults.fbpa_unlock, None);
+        assert_eq!(defaults.fbio_unlock, None);
+        assert_eq!(defaults.rop_l2_unlock, None);
+
+        let enabled = resolve_ok(
+            "fbp_unlock\\nfbpa_unlock = true\\nfbio_unlock = on\\nrop_l2_unlock\\n"
+        );
+        assert_eq!(enabled.fbp_unlock, Some(true));
+        assert_eq!(enabled.fbpa_unlock, Some(true));
+        assert_eq!(enabled.fbio_unlock, Some(true));
+        assert_eq!(enabled.rop_l2_unlock, Some(true));
+
+        let disabled = resolve_ok(
+            "fbp_unlock = false\\nfbpa_unlock = off\\nfbio_unlock = false\\nrop_l2_unlock = false\\n"
+        );
+        assert_eq!(disabled.fbp_unlock, Some(false));
+        assert_eq!(disabled.fbpa_unlock, Some(false));
+        assert_eq!(disabled.fbio_unlock, Some(false));
+        assert_eq!(disabled.rop_l2_unlock, Some(false));
+
+        for (key, marker) in [
+            ("fbp_unlock", "\\\\tx-no-fbp-unlock.txt"),
+            ("fbpa_unlock", "\\\\tx-no-fbpa-unlock.txt"),
+            ("fbio_unlock", "\\\\tx-no-fbio-unlock.txt"),
+            ("rop_l2_unlock", "\\\\tx-no-rop-l2-unlock.txt"),
+        ] {
+            assert_eq!(markers_for(key), &[marker]);
+            let es = entries(&format!("{key}\\n"));
+            let mut w = StdVec::new();
+            let mut set = |p: &str| p == marker;
+            let errs = resolve(&es, &mut set, &mut w).expect_err("ini/marker conflict");
+            assert!(errs.iter().any(|e| e.contains(marker)), "{key}: {errs:?}");
+        }
+    }
 
     #[test]
     fn quadro_key_defaults_on_and_fights_both_markers() {
