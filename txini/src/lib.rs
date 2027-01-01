@@ -2956,7 +2956,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(defaults.rop_l2_unlock, None);
 
         let enabled = resolve_ok(
-            "fbp_unlock\\nfbpa_unlock = true\\nfbio_unlock = on\\nrop_l2_unlock\\n"
+            "fbp_unlock\nfbpa_unlock = true\nfbio_unlock = on\nrop_l2_unlock\n"
         );
         assert_eq!(enabled.fbp_unlock, Some(true));
         assert_eq!(enabled.fbpa_unlock, Some(true));
@@ -2964,7 +2964,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(enabled.rop_l2_unlock, Some(true));
 
         let disabled = resolve_ok(
-            "fbp_unlock = false\\nfbpa_unlock = off\\nfbio_unlock = false\\nrop_l2_unlock = false\\n"
+            "fbp_unlock = false\nfbpa_unlock = off\nfbio_unlock = false\nrop_l2_unlock = false\n"
         );
         assert_eq!(disabled.fbp_unlock, Some(false));
         assert_eq!(disabled.fbpa_unlock, Some(false));
@@ -2972,13 +2972,13 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(disabled.rop_l2_unlock, Some(false));
 
         for (key, marker) in [
-            ("fbp_unlock", "\\\\tx-no-fbp-unlock.txt"),
-            ("fbpa_unlock", "\\\\tx-no-fbpa-unlock.txt"),
-            ("fbio_unlock", "\\\\tx-no-fbio-unlock.txt"),
-            ("rop_l2_unlock", "\\\\tx-no-rop-l2-unlock.txt"),
+            ("fbp_unlock", "\\tx-no-fbp-unlock.txt"),
+            ("fbpa_unlock", "\\tx-no-fbpa-unlock.txt"),
+            ("fbio_unlock", "\\tx-no-fbio-unlock.txt"),
+            ("rop_l2_unlock", "\\tx-no-rop-l2-unlock.txt"),
         ] {
             assert_eq!(markers_for(key), &[marker]);
-            let es = entries(&format!("{key}\\n"));
+            let es = entries(&format!("{key}\n"));
             let mut w = StdVec::new();
             let mut set = |p: &str| p == marker;
             let errs = resolve(&es, &mut set, &mut w).expect_err("ini/marker conflict");
