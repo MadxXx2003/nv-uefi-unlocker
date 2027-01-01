@@ -5531,14 +5531,11 @@ fn execute_fbp_rop_edit(
     // Give each status mirror a bounded 5 ms to follow its CTRL/OPT commit.
     for _ in 0..50 {
         let fbp_ok = report.fbp.target_mask == 0
-            || (io.read32(FUSE_STATUS_OPT_FBP) & report.fbp.target_mask)
-                == (report.fbp.status_before & !report.fbp.target_mask);
+            || (io.read32(FUSE_STATUS_OPT_FBP) & report.fbp.target_mask) == 0;
         let fbpa_ok = report.fbpa.target_mask == 0
-            || (io.read32(FUSE_STATUS_OPT_FBPA) & report.fbpa.target_mask)
-                == (report.fbpa.status_before & !report.fbpa.target_mask);
+            || (io.read32(FUSE_STATUS_OPT_FBPA) & report.fbpa.target_mask) == 0;
         let fbio_ok = report.fbio.target_mask == 0
-            || (io.read32(FUSE_STATUS_OPT_FBIO) & report.fbio.target_mask)
-                == (report.fbio.status_before & !report.fbio.target_mask);
+            || (io.read32(FUSE_STATUS_OPT_FBIO) & report.fbio.target_mask) == 0;
         let mut rop_ok = true;
         if report.rop_l2.target_mask != 0 {
             for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
@@ -5547,9 +5544,7 @@ fn execute_fbp_rop_edit(
                 let shift = (index as u32) * report.ptop_ltc_per_fbp;
                 let local_mask = (report.rop_l2.target_mask >> shift)
                     & ((1u32 << report.ptop_ltc_per_fbp) - 1);
-                if (current & local_mask)
-                    != (report.rop_status_by_fbp[index] & !local_mask)
-                {
+                if current & local_mask != 0 {
                     rop_ok = false;
                 }
             }
@@ -5629,21 +5624,17 @@ fn execute_fbp_rop_edit(
 
     let status_regs_ok =
         (report.fbp.target_mask == 0
-            || (report.fbp.status_after & report.fbp.target_mask)
-                == (report.fbp.status_before & !report.fbp.target_mask))
+            || (report.fbp.status_after & report.fbp.target_mask) == 0)
         && (report.fbpa.target_mask == 0
-            || (report.fbpa.status_after & report.fbpa.target_mask)
-                == (report.fbpa.status_before & !report.fbpa.target_mask))
+            || (report.fbpa.status_after & report.fbpa.target_mask) == 0)
         && (report.fbio.target_mask == 0
-            || (report.fbio.status_after & report.fbio.target_mask)
-                == (report.fbio.status_before & !report.fbio.target_mask))
+            || (report.fbio.status_after & report.fbio.target_mask) == 0)
         && (report.rop_l2.target_mask == 0
             || (0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT).all(|index| {
                 let shift = (index as u32) * report.ptop_ltc_per_fbp;
                 let local_mask = (report.rop_l2.target_mask >> shift)
                     & ((1u32 << report.ptop_ltc_per_fbp) - 1);
-                (report.rop_status_after_by_fbp[index] & local_mask)
-                    == (report.rop_status_by_fbp[index] & !local_mask)
+                (report.rop_status_after_by_fbp[index] & local_mask) == 0
             }));
     if !status_regs_ok {
         return Err(FbpRopEditError::TargetStatus);
@@ -5680,45 +5671,50 @@ fn restore_fbp_rop_targets(
     report: &mut FbpRopEditReport,
 ) -> bool {
     let mut ok = true;
-    // Reverse the original commit order: parent FBP first, then ROP/L2,
-    // FBPA, and FBIO. The status mirrors are checked after all CTRL writes.
-    for (offset, pre) in [
-        (FUSE_CTRL_OPT_FBP, report.fbp.ctrl_before),
-        (FUSE_OPT_FBP_DISABLE_CP, report.fbp.disable_cp_before),
-        (FUSE_OPT_FBP_DEFECTIVE, report.fbp.defective_before),
-        (FUSE_OPT_FBP_DISABLE, report.fbp.opt_before),
-        (FUSE_OPT_ROP_L2_DISABLE_CP, report.rop_l2.disable_cp_before),
-        (FUSE_OPT_ROP_L2_DEFECTIVE, report.rop_l2.defective_before),
-        (FUSE_OPT_ROP_L2_DISABLE, report.rop_l2.opt_before),
-        (FUSE_CTRL_OPT_FBPA, report.fbpa.ctrl_before),
-        (FUSE_OPT_FBPA_DISABLE_CP, report.fbpa.disable_cp_before),
-        (FUSE_OPT_FBPA_DEFECTIVE, report.fbpa.defective_before),
-        (FUSE_OPT_FBPA_DISABLE, report.fbpa.opt_before),
-        (FUSE_CTRL_OPT_FBIO, report.fbio.ctrl_before),
-        (FUSE_OPT_FBIO_DISABLE_CP, report.fbio.disable_cp_before),
-        (FUSE_OPT_FBIO_DEFECTIVE, report.fbio.defective_before),
-        (FUSE_OPT_FBIO_DISABLE, report.fbio.opt_before),
-    ] {
-        if !fbp_rop_restore_register(io, offset, pre) {
-            ok = false;
-        }
+    // Reverse the original commit order and restore only selected domains.
+    // CTRL_OPT_FBP is also the commit point for ROP/L2.
+    if report.fbp.target_mask != 0 || report.rop_l2.target_mask != 0 {
+        ok &= fbp_rop_restore_register(io, FUSE_CTRL_OPT_FBP, report.fbp.ctrl_before);
+    }
+    if report.fbp.target_mask != 0 {
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBP_DISABLE_CP, report.fbp.disable_cp_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBP_DEFECTIVE, report.fbp.defective_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBP_DISABLE, report.fbp.opt_before);
+    }
+    if report.rop_l2.target_mask != 0 {
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_ROP_L2_DISABLE_CP, report.rop_l2.disable_cp_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_ROP_L2_DEFECTIVE, report.rop_l2.defective_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_ROP_L2_DISABLE, report.rop_l2.opt_before);
+    }
+    if report.fbpa.target_mask != 0 {
+        ok &= fbp_rop_restore_register(io, FUSE_CTRL_OPT_FBPA, report.fbpa.ctrl_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBPA_DISABLE_CP, report.fbpa.disable_cp_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBPA_DEFECTIVE, report.fbpa.defective_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBPA_DISABLE, report.fbpa.opt_before);
+    }
+    if report.fbio.target_mask != 0 {
+        ok &= fbp_rop_restore_register(io, FUSE_CTRL_OPT_FBIO, report.fbio.ctrl_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBIO_DISABLE_CP, report.fbio.disable_cp_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBIO_DEFECTIVE, report.fbio.defective_before);
+        ok &= fbp_rop_restore_register(io, FUSE_OPT_FBIO_DISABLE, report.fbio.opt_before);
     }
     for _ in 0..50 {
-        let fbp = io.read32(FUSE_STATUS_OPT_FBP);
-        let fbpa = io.read32(FUSE_STATUS_OPT_FBPA);
-        let fbio = io.read32(FUSE_STATUS_OPT_FBIO);
-        let mut rop = true;
-        for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
-            let current = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
-            if current != report.rop_status_by_fbp[index] {
-                rop = false;
+        let fbp_ok = report.fbp.target_mask == 0
+            || io.read32(FUSE_STATUS_OPT_FBP) == report.fbp.status_before;
+        let fbpa_ok = report.fbpa.target_mask == 0
+            || io.read32(FUSE_STATUS_OPT_FBPA) == report.fbpa.status_before;
+        let fbio_ok = report.fbio.target_mask == 0
+            || io.read32(FUSE_STATUS_OPT_FBIO) == report.fbio.status_before;
+        let mut rop_ok = true;
+        if report.rop_l2.target_mask != 0 {
+            for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+                let current = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+                if current != report.rop_status_by_fbp[index] {
+                    rop_ok = false;
+                }
             }
         }
-        if fbp == report.fbp.status_before
-            && fbpa == report.fbpa.status_before
-            && fbio == report.fbio.status_before
-            && rop
-        {
+        if fbp_ok && fbpa_ok && fbio_ok && rop_ok {
             break;
         }
         io.delay_us(100);
@@ -5730,10 +5726,19 @@ fn restore_fbp_rop_targets(
         report.rop_status_after_by_fbp[index] =
             io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
     }
-    ok &= report.fbp.status_after == report.fbp.status_before
-        && report.fbpa.status_after == report.fbpa.status_before
-        && report.fbio.status_after == report.fbio.status_before
-        && report.rop_status_after_by_fbp == report.rop_status_by_fbp;
+    if report.fbp.target_mask != 0 {
+        ok &= report.fbp.status_after == report.fbp.status_before;
+    }
+    if report.fbpa.target_mask != 0 {
+        ok &= report.fbpa.status_after == report.fbpa.status_before;
+    }
+    if report.fbio.target_mask != 0 {
+        ok &= report.fbio.status_after == report.fbio.status_before;
+    }
+    if report.rop_l2.target_mask != 0 {
+        ok &= report.rop_status_after_by_fbp == report.rop_status_by_fbp;
+    }
+
     report.fbp.opt_after = io.read32(FUSE_OPT_FBP_DISABLE);
     report.fbp.defective_after = io.read32(FUSE_OPT_FBP_DEFECTIVE);
     report.fbp.disable_cp_after = io.read32(FUSE_OPT_FBP_DISABLE_CP);
@@ -5749,21 +5754,29 @@ fn restore_fbp_rop_targets(
     report.rop_l2.opt_after = io.read32(FUSE_OPT_ROP_L2_DISABLE);
     report.rop_l2.defective_after = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
     report.rop_l2.disable_cp_after = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
-    ok &= report.fbp.opt_after == report.fbp.opt_before
-        && report.fbp.defective_after == report.fbp.defective_before
-        && report.fbp.disable_cp_after == report.fbp.disable_cp_before
-        && report.fbp.ctrl_after == report.fbp.ctrl_before
-        && report.fbpa.opt_after == report.fbpa.opt_before
-        && report.fbpa.defective_after == report.fbpa.defective_before
-        && report.fbpa.disable_cp_after == report.fbpa.disable_cp_before
-        && report.fbpa.ctrl_after == report.fbpa.ctrl_before
-        && report.fbio.opt_after == report.fbio.opt_before
-        && report.fbio.defective_after == report.fbio.defective_before
-        && report.fbio.disable_cp_after == report.fbio.disable_cp_before
-        && report.fbio.ctrl_after == report.fbio.ctrl_before
-        && report.rop_l2.opt_after == report.rop_l2.opt_before
-        && report.rop_l2.defective_after == report.rop_l2.defective_before
-        && report.rop_l2.disable_cp_after == report.rop_l2.disable_cp_before;
+    if report.fbp.target_mask != 0 {
+        ok &= report.fbp.opt_after == report.fbp.opt_before
+            && report.fbp.defective_after == report.fbp.defective_before
+            && report.fbp.disable_cp_after == report.fbp.disable_cp_before
+            && report.fbp.ctrl_after == report.fbp.ctrl_before;
+    }
+    if report.fbpa.target_mask != 0 {
+        ok &= report.fbpa.opt_after == report.fbpa.opt_before
+            && report.fbpa.defective_after == report.fbpa.defective_before
+            && report.fbpa.disable_cp_after == report.fbpa.disable_cp_before
+            && report.fbpa.ctrl_after == report.fbpa.ctrl_before;
+    }
+    if report.fbio.target_mask != 0 {
+        ok &= report.fbio.opt_after == report.fbio.opt_before
+            && report.fbio.defective_after == report.fbio.defective_before
+            && report.fbio.disable_cp_after == report.fbio.disable_cp_before
+            && report.fbio.ctrl_after == report.fbio.ctrl_before;
+    }
+    if report.rop_l2.target_mask != 0 {
+        ok &= report.rop_l2.opt_after == report.rop_l2.opt_before
+            && report.rop_l2.defective_after == report.rop_l2.defective_before
+            && report.rop_l2.disable_cp_after == report.rop_l2.disable_cp_before;
+    }
     ok
 }
 
