@@ -4992,8 +4992,11 @@ impl FbpRopEditReport {
     }
 }
 
-fn fbp_rop_mask_from_status(opt: u32, defective: u32, disable_cp: u32, status: u32) -> u32 {
-    opt & status & !(defective | disable_cp)
+fn fbp_rop_mask_from_status(_opt: u32, defective: u32, disable_cp: u32, status: u32) -> u32 {
+    // Mirror TPC unlock selection: effective STATUS minus DEFECTIVE/CP.
+    // OPT is preserved separately and need not carry the active disable when
+    // the effective cut is currently asserted through CTRL_OPT alone.
+    status & !(defective | disable_cp)
 }
 
 fn fbp_rop_status_mask(words: &[u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT], ltc_per_fbp: u32) -> Option<u32> {
