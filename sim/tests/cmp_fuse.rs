@@ -2314,6 +2314,40 @@ fn memory_unlock_optouts_are_independent_and_do_not_touch_unselected_domains() {
 }
 
 #[test]
+fn memory_unlock_selects_effective_status_even_when_opt_plane_is_clear() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
+
+    // TPC-style selection follows effective STATUS minus DEFECTIVE/CP;
+    // a domain can be disabled by CTRL_OPT while its OPT word is already 0.
+    hw.mmio.insert(cf::FUSE_OPT_FBPA_DISABLE, 0);
+    hw.mmio.insert(cf::FUSE_CTRL_OPT_FBPA, 0x08);
+    hw.mmio.insert(cf::FUSE_STATUS_OPT_FBPA, 0x08);
+
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let report = cf::run_fbp_rop_edit(
+        &mut hw,
+        &mut shadows,
+        cf::FbpRopEditOptions {
+            fbp: false,
+            fbpa: true,
+            fbio: false,
+            rop_l2: false,
+        },
+    );
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.fbpa.target_mask, 0x08);
+    assert_eq!(report.fbpa.opt_before, 0);
+    assert_eq!(report.fbpa.opt_after, 0);
+    assert_eq!(report.fbpa.ctrl_before, 0x08);
+    assert_eq!(report.fbpa.ctrl_after, 0);
+    assert_eq!(report.fbpa.status_before, 0x08);
+    assert_eq!(report.fbpa.status_after, 0);
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
 fn memory_unlock_target_status_miss_rolls_back_only_selected_domains() {
     let mut hw = FakeTpcEdit::tu106();
     seed_tu106_memory_fuses(&mut hw);
