@@ -1452,7 +1452,7 @@ PLM / secure-only / 寄存器不存在三种解释。
 
 ## 15. TU106 FBP / FBPA / FBIO / ROP-L2: fail-closed audit (2027-01-01)
 
-The earlier marker-driven FBP3 + ROP/L2-slice3 experiment is **not an unlock path** and is now disabled before any target write. The ROP/L2-only marker is disabled for the same reason.
+The earlier marker-driven FBP3 + ROP/L2-slice3 experiment is **not an unlock path**. The legacy marker filenames remain accepted only to run a read-only topology audit; they never arm Row-0/1 sense, shadow restoration, or target writes. Loader logs label both paths **AUDIT ONLY** rather than ARMED.
 
 The relevant RTX 2060 Mobile capture reports this candidate state:
 
@@ -1481,10 +1481,10 @@ That gives exactly 3 FBPs × 2 LTCs = 6 active LTCs, matching `RING_ENUM_FBP=3` 
 
 A close Turing precedent exists in upstream [issue #187](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/187): a TU104 RTX 2060 KO had FBP2 and FBIO2 disabled, `STATUS_OPT_ROP_L2_FBP2=0x3`, three active ROP partitions and six FBIO slots; inspection found the corresponding two GDDR6 PCB pads empty. That is a real example where an apparently non-defective floorsweep slot is a product/board configuration cut with no memory devices populated. Your TU106's aligned FBP/FBPA/FBIO bit-3 disables, ROP/L2 word-3 value `0x3`, and 3-ROP/6-FBIO topology are consistent with an absent fourth partition. The register topology establishes that FBP3 has no active LTCs; physical inspection would still be needed to determine the exact PCB population and whether any dormant routing exists. A zero DEFECTIVE mask does not establish that GDDR6 devices, routing, power, or board support exist.
 
-The current code therefore refuses all FBP/ROP target writes and records a read-only audit instead:
+The current code therefore refuses all FBP/ROP target writes and records a read-only audit instead. When the exact signature below is present, the core returns `ParentPartitionAbsent`; an incomplete or different signature returns `WritePathUnverified`. Both are zero-write outcomes:
 - `GR_TOPO` (ROP count and FBIO slots), `RING_ENUM_FBP`, and `RING_ENUM_LTC`;
 - FBP OPT/DEFECTIVE/CP/CTRL/STATUS;
 - FBPA and FBIO OPT/STATUS;
 - global ROP/L2 OPT/DEFECTIVE/CP and all four available `STATUS_OPT_ROP_L2_FBP` words.
 
-A real unlock needs a proven, coordinated path for all affected memory layers, their CTRL/commit semantics, and a reset/DevInit sequence that makes `GR_TOPO`, `RING_ENUM_FBP`, and `RING_ENUM_LTC` agree with the new topology before Windows is started. No such TU106 sequence is currently validated. The markers now stop before Row-0/1 sense and before any target write; the simulation test asserts zero MMIO writes. Remove both markers for an ordinary transaction.
+A real unlock would need a proven, coordinated path for all affected memory layers, their CTRL/commit semantics, and a reset/DevInit sequence that makes `GR_TOPO`, `RING_ENUM_FBP`, and `RING_ENUM_LTC` agree with the new topology before Windows is started. No such TU106 sequence is currently validated. Both legacy markers stop before Row-0/1 sense and before any target write. The simulation test asserts zero MMIO writes for the exact absent-parent signature and for a mismatched signature. Remove both markers for an ordinary transaction.
