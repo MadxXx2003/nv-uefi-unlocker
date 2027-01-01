@@ -900,9 +900,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
-    // Legacy TU106 FBP/ROP marker names are retained for compatibility, but
-    // both arms are read-only topology audits. They never re-sense, restore
-    // shadows, or write FBP/FBPA/FBIO/ROP-L2 target registers.
+    // Legacy TU106 FBP/ROP marker names are retained for compatibility. The
+    // FBP/ROP-specific host stage is a read-only topology audit: it never
+    // re-senses, restores shadows, or writes FBP/FBPA/FBIO/ROP-L2 targets.
+    // The ordinary TX payload/selector/handoff stages still run as before.
     let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
         if !cfg!(feature = "tx") {
             info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
@@ -920,7 +921,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE and WDATA probe arms; TPC probe/edit may run in the same transaction; zero writes, card skipped");
             return CardOutcome::NotAttempted;
         }
-        info!("FBP-ROP-EDIT: AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-fbp-rop-unlock.txt; reads FBP/FBPA/FBIO/ROP-L2 topology only; no Row-0/1 sense, no target writes, no OTP", g.device_id);
+        info!("FBP-ROP-EDIT: TARGET AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-fbp-rop-unlock.txt; no FBP/FBPA/FBIO/ROP-L2 writes, no Row-0/1 sense, no OTP; normal TX stages still run", g.device_id);
         true
     } else {
         false
@@ -943,7 +944,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             info!("ROP-L2-ONLY: REFUSED - mutually exclusive with CMP-FUSE, WDATA probe, and combined FBP/ROP arms; TPC probe/edit may run; zero writes, card skipped");
             return CardOutcome::NotAttempted;
         }
-        info!("ROP-L2-ONLY: AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-rop-l2-only.txt; reads parent FBP/FBPA/FBIO and ROP-L2 topology only; no Row-0/1 sense, no target writes, no OTP", g.device_id);
+        info!("ROP-L2-ONLY: TARGET AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-rop-l2-only.txt; no FBP/FBPA/FBIO/ROP-L2 writes, no Row-0/1 sense, no OTP; normal TX stages still run", g.device_id);
         true
     } else {
         false
