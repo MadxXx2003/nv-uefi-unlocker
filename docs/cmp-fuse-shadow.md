@@ -1452,7 +1452,7 @@ PLM / secure-only / 寄存器不存在三种解释。
 
 ## 15. TU106 FBP / FBPA / FBIO / ROP-L2: fail-closed audit (2027-01-01)
 
-The earlier marker-driven FBP3 + ROP/L2-slice3 experiment is **not an unlock path**. The legacy marker filenames remain accepted only to run a read-only topology audit; they never arm Row-0/1 sense, shadow restoration, or target writes. Loader logs label both paths **AUDIT ONLY** rather than ARMED.
+The earlier marker-driven FBP3 + ROP/L2-slice3 experiment is **not an unlock path**. The legacy marker filenames remain accepted to run an FBP/ROP-specific read-only topology audit; they never arm Row-0/1 sense, shadow restoration, or FBP/FBPA/FBIO/ROP-L2 target writes. The ordinary TX payload/selector/handoff stages still run when either marker is present, unchanged from the existing TX path. Loader logs label the FBP/ROP-specific stage **TARGET AUDIT ONLY** rather than ARMED.
 
 The relevant RTX 2060 Mobile capture reports this candidate state:
 
