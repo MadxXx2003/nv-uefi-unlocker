@@ -900,11 +900,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
-    // Experimental TU106 FBP3 + ROP/L2 slice3 unlock. Marker-only.
-    // This stage is independent of the ordinary TPC probe/edit stages: it
-    // touches the FBP3 + ROP/L2 slice3 shadow domain, while TPC edits target
-    // the GPC/PES/TPC shadow domain. The core performs a strict PMC_BOOT_0
-    // die gate and live-register preflight.
+    // Legacy TU106 FBP/ROP marker names are retained for compatibility, but
+    // both arms are read-only topology audits. They never re-sense, restore
+    // shadows, or write FBP/FBPA/FBIO/ROP-L2 target registers.
     let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
         if !cfg!(feature = "tx") {
             info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
@@ -922,12 +920,12 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE and WDATA probe arms; TPC probe/edit may run in the same transaction; zero writes, card skipped");
             return CardOutcome::NotAttempted;
         }
-        info!("FBP-ROP-EDIT: ARMED for 10de:{:04x} via \\tx-fbp-rop-unlock.txt (TU106 die-id 0x166 required at runtime; FBP3 bit3 + ROP/L2 bits6-7; FBIO/FBPA read-only; volatile Row-0/1 re-sense; no OTP)", g.device_id);
+        info!("FBP-ROP-EDIT: AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-fbp-rop-unlock.txt; reads FBP/FBPA/FBIO/ROP-L2 topology only; no Row-0/1 sense, no target writes, no OTP", g.device_id);
         true
     } else {
         false
     };
-    // Isolated TU106 ROP/L2 slice3 test. This arm never writes FBP3 OPT or CTRL.
+    // Legacy ROP/L2-only marker: read-only topology audit; not an unlock test.
     let rop_l2_unlock_plan = if config::probe("\\tx-rop-l2-only.txt") {
         if !cfg!(feature = "tx") {
             info!("ROP-L2-ONLY: REFUSED - requires the tx build; zero writes, card skipped");
@@ -945,7 +943,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             info!("ROP-L2-ONLY: REFUSED - mutually exclusive with CMP-FUSE, WDATA probe, and combined FBP/ROP arms; TPC probe/edit may run; zero writes, card skipped");
             return CardOutcome::NotAttempted;
         }
-        info!("ROP-L2-ONLY: ARMED for 10de:{:04x} via \\tx-rop-l2-only.txt (TU106 die-id 0x166 required; ROP/L2 bits6-7 only; FBP3 OPT/CTRL untouched; FBIO/FBPA read-only; volatile; no OTP)", g.device_id);
+        info!("ROP-L2-ONLY: AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-rop-l2-only.txt; reads parent FBP/FBPA/FBIO and ROP-L2 topology only; no Row-0/1 sense, no target writes, no OTP", g.device_id);
         true
     } else {
         false
