@@ -68,7 +68,7 @@
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、`msix`、
-`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`quadro`（默认 ON；显式关闭用 `quadro = false` 或 `\tx-no-quadro.txt`）
+`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`fbp_unlock`、`fbpa_unlock`、`fbio_unlock`、`rop_l2_unlock`、`quadro`（默认 ON；显式关闭用 `quadro = false` 或 `\tx-no-quadro.txt`）
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
 `no_console = true`/裸键 → `console = off`，`no_console = false` → `console = on`；
@@ -78,6 +78,31 @@
 （`acpi_dump` 键与 `\tx-acpi-dump.txt` 控制臂已于 2026-12-16 移除；原始表
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
+
+> **TU106 memory-partition fuse-shadow controls (2027-01-01; default ON for 10DE:1F36)**:
+> The four controls are independent opt-outs and are folded into one memory
+> fuse-shadow transaction (one Row-0/1 sense, one 960-dword snapshot/restore,
+> selected OPT/DEFECTIVE/DISABLE_CP/CTRL writes, then STATUS readback and
+> rollback on mismatch). Use `fbp_unlock = false`, `fbpa_unlock = false`,
+> `fbio_unlock = false`, or `rop_l2_unlock = false` to disable one layer.
+> Equivalent empty marker files are `\tx-no-fbp-unlock.txt`,
+> `\tx-no-fbpa-unlock.txt`, `\tx-no-fbio-unlock.txt`, and
+> `\tx-no-rop-l2-unlock.txt`. A key and its matching marker together are
+> refused by the standard ini/marker conflict rule. These defaults apply only
+> to the exact 10DE:1F36 TU106 target; other IDs do not arm the stage.
+>
+> The stage writes only volatile fuse shadows. It never writes FUSE_WDATA,
+> issues CMD_WRITE, or burns OTP. The TU106 register targets are FBP
+> (OPT/DEF/CP/CTRL `0x21364/0x215cc/0x21234/0x21938`), FBPA
+> (`0x21368/0x215d0/0x21454/0x21818`), FBIO
+> (`0x2136c/0x215d4/0x21460/0x21814`), and ROP/L2
+> (`0x212c4/0x215e8/0x212e4`, read back through
+> `STATUS_OPT_ROP_L2_FBP[0..3]`; the FBP CTRL shadow commits this domain).
+> An EFI-side status readback is not a substitute for cold-boot driver/DevInit
+> topology validation. The captured card reports three FBPs/six LTCs and a
+> disabled FBP3 memory path; live hardware acceptance is not claimed by host
+> simulation tests.
+>
 
 > **`quadro` (default-on Quadro hardware graphics override — Ampere/Ada + Turing, rc6 reverse gate)**:
 > **Default ON since v2.3.0-rc6** (the previous opt-in grading is inverted):
