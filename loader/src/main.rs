@@ -900,54 +900,32 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     } else {
         false
     };
-    // Legacy TU106 FBP/ROP marker names are retained for compatibility. The
-    // FBP/ROP-specific host stage is a read-only topology audit: it never
-    // re-senses, restores shadows, or writes FBP/FBPA/FBIO/ROP-L2 targets.
-    // The ordinary TX payload/selector/handoff stages still run as before.
-    let fbp_rop_unlock_plan = if config::probe("\\tx-fbp-rop-unlock.txt") {
-        if !cfg!(feature = "tx") {
-            info!("FBP-ROP-EDIT: REFUSED - requires the tx build; zero writes, card skipped");
-            return CardOutcome::NotAttempted;
-        }
-        let Some(family) = asset_family(g.device_id) else {
-            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} has no supported asset family; zero writes, card skipped", g.device_id);
-            return CardOutcome::NotAttempted;
+    // Default-on independent TU106 memory-partition fuse-shadow controls.
+    // tx.ini / tx-no-*.txt can opt out of each layer independently. The
+    // transaction combines the selected layers into one Row-0/1 sense and
+    // one full shadow restore pass; no OTP/CMD_WRITE path is involved.
+    let fbp_rop_unlock_plan = if cfg!(feature = "tx")
+        && g.device_id == 0x1f36
+        && asset_family(g.device_id) == Some("tu10x")
+    {
+        let options = cmp_fuse_core::FbpRopEditOptions {
+            fbp: config::fbp_unlock(),
+            fbpa: config::fbpa_unlock(),
+            fbio: config::fbio_unlock(),
+            rop_l2: config::rop_l2_unlock(),
         };
-        if family != "tu10x" {
-            info!("FBP-ROP-EDIT: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
-            return CardOutcome::NotAttempted;
+        if options.any() {
+            info!(
+                "FBP-ROP-EDIT: ARMED for 10de:{:04x} FBP={} FBPA={} FBIO={} ROP_L2={} (one Row-0/1 sense; volatile shadow writes; write/readback/rollback; no FUSE_WDATA/CMD_WRITE)",
+                g.device_id, options.fbp, options.fbpa, options.fbio, options.rop_l2
+            );
+            Some(options)
+        } else {
+            info!("FBP-ROP-EDIT: all four domains explicitly disabled; zero FBP/FBPA/FBIO/ROP-L2 writes");
+            None
         }
-        if cmp_fuse_plan.is_some() || wdata_probe_plan {
-            info!("FBP-ROP-EDIT: REFUSED - mutually exclusive with CMP-FUSE and WDATA probe arms; TPC probe/edit may run in the same transaction; zero writes, card skipped");
-            return CardOutcome::NotAttempted;
-        }
-        info!("FBP-ROP-EDIT: TARGET AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-fbp-rop-unlock.txt; no FBP/FBPA/FBIO/ROP-L2 writes, no Row-0/1 sense, no OTP; normal TX stages still run", g.device_id);
-        true
     } else {
-        false
-    };
-    // Legacy ROP/L2-only marker: read-only topology audit; not an unlock test.
-    let rop_l2_unlock_plan = if config::probe("\\tx-rop-l2-only.txt") {
-        if !cfg!(feature = "tx") {
-            info!("ROP-L2-ONLY: REFUSED - requires the tx build; zero writes, card skipped");
-            return CardOutcome::NotAttempted;
-        }
-        let Some(family) = asset_family(g.device_id) else {
-            info!("ROP-L2-ONLY: REFUSED - 10de:{:04x} has no supported asset family; zero writes, card skipped", g.device_id);
-            return CardOutcome::NotAttempted;
-        };
-        if family != "tu10x" {
-            info!("ROP-L2-ONLY: REFUSED - 10de:{:04x} is family '{family}', experiment is TU106-only; zero writes, card skipped", g.device_id);
-            return CardOutcome::NotAttempted;
-        }
-        if cmp_fuse_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan {
-            info!("ROP-L2-ONLY: REFUSED - mutually exclusive with CMP-FUSE, WDATA probe, and combined FBP/ROP arms; TPC probe/edit may run; zero writes, card skipped");
-            return CardOutcome::NotAttempted;
-        }
-        info!("ROP-L2-ONLY: TARGET AUDIT ONLY for 10de:{:04x} via legacy marker \\tx-rop-l2-only.txt; no FBP/FBPA/FBIO/ROP-L2 writes, no Row-0/1 sense, no OTP; normal TX stages still run", g.device_id);
-        true
-    } else {
-        false
+        None
     };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
