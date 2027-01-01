@@ -2155,56 +2155,227 @@ fn turing_fbp_ltc_mapping_decodes_three_present_fbps() {
     assert_eq!(cf::fbp_active_mask(0xf8, 3), 0x7);
 }
 
-#[test]
-fn fbp_rop_experiments_are_read_only_and_fail_closed() {
-    let mut hw = FakeTpcEdit::tu106();
+fn seed_tu106_memory_fuses(hw: &mut FakeTpcEdit) {
     hw.mmio.insert(cf::GR_TOPO_STATUS, 0x0603_0003);
     hw.mmio.insert(cf::RING_ENUM_FBP, 3);
     hw.mmio.insert(cf::RING_ENUM_LTC, 6);
     hw.mmio.insert(cf::PTOP_LTC_PER_FBP, 2);
+
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE, 0x08);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DEFECTIVE, 0);
     hw.mmio.insert(cf::FUSE_OPT_FBP_DISABLE_CP, 0);
     hw.mmio.insert(cf::FUSE_CTRL_OPT_FBP, 0);
     hw.mmio.insert(cf::FUSE_STATUS_OPT_FBP, 0xf8);
+
+    hw.mmio.insert(cf::FUSE_OPT_FBPA_DISABLE, 0x08);
+    hw.mmio.insert(cf::FUSE_OPT_FBPA_DEFECTIVE, 0);
+    hw.mmio.insert(cf::FUSE_OPT_FBPA_DISABLE_CP, 0);
+    hw.mmio.insert(cf::FUSE_CTRL_OPT_FBPA, 0);
+    hw.mmio.insert(cf::FUSE_STATUS_OPT_FBPA, 0x08);
+
+    hw.mmio.insert(cf::FUSE_OPT_FBIO_DISABLE, 0x08);
+    hw.mmio.insert(cf::FUSE_OPT_FBIO_DEFECTIVE, 0);
+    hw.mmio.insert(cf::FUSE_OPT_FBIO_DISABLE_CP, 0);
+    hw.mmio.insert(cf::FUSE_CTRL_OPT_FBIO, 0);
+    hw.mmio.insert(cf::FUSE_STATUS_OPT_FBIO, 0x08);
+
     hw.mmio.insert(cf::FUSE_OPT_ROP_L2_DISABLE, 0xc0);
     hw.mmio.insert(cf::FUSE_OPT_ROP_L2_DEFECTIVE, 0);
     hw.mmio.insert(cf::FUSE_OPT_ROP_L2_DISABLE_CP, 0);
-    hw.mmio.insert(cf::FUSE_OPT_FBIO_DISABLE_AUDIT, 0x08);
-    hw.mmio.insert(cf::FUSE_STATUS_FBIO_AUDIT, 0x08);
-    hw.mmio.insert(cf::FUSE_OPT_FBPA_DISABLE_AUDIT, 0x08);
-    hw.mmio.insert(cf::FUSE_STATUS_FBPA_AUDIT, 0x08);
     for (index, value) in [0, 0, 0, 3].into_iter().enumerate() {
         hw.mmio.insert(
             cf::FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4,
             value,
         );
     }
+}
 
+#[test]
+fn fbp_fbpa_fbio_and_rop_l2_combined_unlock_uses_one_sense_and_verifies() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    let fbp = cf::run_fbp_rop_edit(&mut hw, &mut shadows);
-    assert_eq!(fbp.result, Err(cf::FbpRopEditError::ParentPartitionAbsent));
-    assert_eq!(fbp.gr_topo, 0x0603_0003);
-    assert_eq!(fbp.rop_count, 3);
-    assert_eq!(fbp.fbio_slots, 6);
-    assert_eq!(fbp.ring_enum_fbp, 3);
-    assert_eq!(fbp.ring_enum_ltc, 6);
-    assert_eq!(fbp.ptop_ltc_per_fbp, 2);
-    assert_eq!(fbp.active_fbp_mask, 0x7);
-    assert_eq!(fbp.rop_status_by_fbp, [0, 0, 0, 3]);
-    assert_eq!(fbp.active_ltc_mask_by_fbp, [0x3, 0x3, 0x3, 0x0]);
-    assert!(hw.writes.is_empty(), "FBP/ROP audit must issue zero MMIO writes");
+    let options = cf::FbpRopEditOptions {
+        fbp: true,
+        fbpa: true,
+        fbio: true,
+        rop_l2: true,
+    };
 
-    let rop = cf::run_rop_l2_edit(&mut hw, &mut shadows);
-    assert_eq!(rop.result, Err(cf::FbpRopEditError::ParentPartitionAbsent));
-    assert!(hw.writes.is_empty(), "ROP-only audit must issue zero MMIO writes");
+    let report = cf::run_fbp_rop_edit(&mut hw, &mut shadows, options);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.fbp.target_mask, 0x08);
+    assert_eq!(report.fbpa.target_mask, 0x08);
+    assert_eq!(report.fbio.target_mask, 0x08);
+    assert_eq!(report.rop_l2.target_mask, 0xc0);
 
-    // A partial/mismatched parent signature is not mislabelled as a
-    // confirmed absent partition, but it still cannot fall through to writes.
-    hw.mmio.insert(cf::FUSE_OPT_FBIO_DISABLE_AUDIT, 0);
-    let unconfirmed = cf::run_fbp_rop_edit(&mut hw, &mut shadows);
-    assert_eq!(unconfirmed.result, Err(cf::FbpRopEditError::WritePathUnverified));
-    assert!(hw.writes.is_empty(), "unverified layout must also issue zero MMIO writes");
+    assert_eq!(report.fbp.opt_after, 0);
+    assert_eq!(report.fbp.defective_after, 0);
+    assert_eq!(report.fbp.disable_cp_after, 0);
+    assert_eq!(report.fbp.ctrl_after, 0);
+    assert_eq!(report.fbp.status_after, 0xf0);
+
+    assert_eq!(report.fbpa.opt_after, 0);
+    assert_eq!(report.fbpa.defective_after, 0);
+    assert_eq!(report.fbpa.disable_cp_after, 0);
+    assert_eq!(report.fbpa.ctrl_after, 0);
+    assert_eq!(report.fbpa.status_after, 0);
+
+    assert_eq!(report.fbio.opt_after, 0);
+    assert_eq!(report.fbio.defective_after, 0);
+    assert_eq!(report.fbio.disable_cp_after, 0);
+    assert_eq!(report.fbio.ctrl_after, 0);
+    assert_eq!(report.fbio.status_after, 0);
+
+    assert_eq!(report.rop_l2.opt_after, 0);
+    assert_eq!(report.rop_l2.defective_after, 0);
+    assert_eq!(report.rop_l2.disable_cp_after, 0);
+    assert_eq!(report.rop_status_by_fbp, [0, 0, 0, 3]);
+    assert_eq!(report.rop_status_after_by_fbp, [0; 4]);
+
+    assert!(report.sense_done);
+    assert!(report.fuse_ctrl_sense_saw_nonidle);
+    assert!(report.fuse_ctrl_sense_polls >= 6);
+    assert_eq!(report.debugctrl_after, report.debugctrl_before);
+    assert_eq!(report.en_sw_after, 1);
+    assert_eq!(report.wdata, 0);
+    assert!(report.shadows_restored > 0);
+    assert_eq!(report.shadow_restore_failed, 0);
+    assert_eq!(report.target_error_restored, None);
+    assert_eq!(report.gr_topo_before, 0x0603_0003);
+    assert_eq!(report.gr_topo_after, 0x0603_0003);
+    assert_eq!(report.ring_enum_fbp_before, 3);
+    assert_eq!(report.ring_enum_ltc_before, 6);
+
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_OPT_FBP_DISABLE && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_CTRL_OPT_FBP && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_OPT_FBPA_DISABLE && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_CTRL_OPT_FBPA && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_OPT_FBIO_DISABLE && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_CTRL_OPT_FBIO && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_OPT_ROP_L2_DISABLE && v == 0));
+    assert!(hw.writes.iter().any(|&(a, v)| a == cf::FUSE_CTRL_OPT_FBP && v == 0));
+    assert!(cf::ALL_GATES.iter().all(|g| {
+        hw.mmio.get(&g.addr).copied() == Some(0xffff_ffff)
+            && hw.writes.iter().all(|&(a, _)| a != g.addr)
+    }));
+}
+
+#[test]
+fn memory_unlock_optouts_are_independent_and_do_not_touch_unselected_domains() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let options = cf::FbpRopEditOptions {
+        fbp: false,
+        fbpa: true,
+        fbio: false,
+        rop_l2: false,
+    };
+
+    let report = cf::run_fbp_rop_edit(&mut hw, &mut shadows, options);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.fbp.target_mask, 0);
+    assert_eq!(report.fbpa.target_mask, 0x08);
+    assert_eq!(report.fbio.target_mask, 0);
+    assert_eq!(report.rop_l2.target_mask, 0);
+
+    assert_eq!(report.fbp.opt_after, 0x08);
+    assert_eq!(report.fbp.status_after, 0xf8);
+    assert_eq!(report.fbpa.opt_after, 0);
+    assert_eq!(report.fbpa.status_after, 0);
+    assert_eq!(report.fbio.opt_after, 0x08);
+    assert_eq!(report.fbio.status_after, 0x08);
+    assert_eq!(report.rop_l2.opt_after, 0xc0);
+    assert_eq!(report.rop_status_after_by_fbp, [0, 0, 0, 3]);
+
+    let written: Vec<u32> = hw.writes.iter().map(|(a, _)| *a).collect();
+    for offset in [
+        cf::FUSE_OPT_FBP_DISABLE,
+        cf::FUSE_OPT_FBP_DEFECTIVE,
+        cf::FUSE_OPT_FBP_DISABLE_CP,
+        cf::FUSE_CTRL_OPT_FBP,
+        cf::FUSE_OPT_FBIO_DISABLE,
+        cf::FUSE_OPT_FBIO_DEFECTIVE,
+        cf::FUSE_OPT_FBIO_DISABLE_CP,
+        cf::FUSE_CTRL_OPT_FBIO,
+        cf::FUSE_OPT_ROP_L2_DISABLE,
+        cf::FUSE_OPT_ROP_L2_DEFECTIVE,
+        cf::FUSE_OPT_ROP_L2_DISABLE_CP,
+    ] {
+        assert!(!written.contains(&offset), "unselected domain wrote {offset:#x}");
+    }
+    assert!(written.contains(&cf::FUSE_OPT_FBPA_DISABLE));
+    assert!(written.contains(&cf::FUSE_CTRL_OPT_FBPA));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn memory_unlock_target_status_miss_rolls_back_only_selected_domains() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
+    hw.stuck_reg = Some(cf::FUSE_STATUS_OPT_FBPA);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let options = cf::FbpRopEditOptions {
+        fbp: true,
+        fbpa: true,
+        fbio: true,
+        rop_l2: true,
+    };
+
+    let report = cf::run_fbp_rop_edit(&mut hw, &mut shadows, options);
+    assert_eq!(report.result, Err(cf::FbpRopEditError::TargetStatus));
+    assert_eq!(report.target_error_restored, Some(true));
+    assert_eq!(report.en_sw_error_safe, Some(true));
+    assert_eq!(report.fbp.opt_after, 0x08);
+    assert_eq!(report.fbpa.opt_after, 0x08);
+    assert_eq!(report.fbio.opt_after, 0x08);
+    assert_eq!(report.rop_l2.opt_after, 0xc0);
+    assert_eq!(report.fbp.status_after, 0xf8);
+    assert_eq!(report.fbpa.status_after, 0x08);
+    assert_eq!(report.fbio.status_after, 0x08);
+    assert_eq!(report.rop_status_after_by_fbp, [0, 0, 0, 3]);
+    assert_eq!(report.en_sw_after, 1);
+    assert_eq!(report.wdata, 0);
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn memory_unlock_preflight_rejects_poison_before_any_write() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
+    hw.mmio.insert(cf::FUSE_CTRL_OPT_FBPA, 0xbadf_5040);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let report = cf::run_fbp_rop_edit(
+        &mut hw,
+        &mut shadows,
+        cf::FbpRopEditOptions {
+            fbp: true,
+            fbpa: true,
+            fbio: true,
+            rop_l2: true,
+        },
+    );
+    assert_eq!(report.result, Err(cf::FbpRopEditError::Preflight));
+    assert!(hw.writes.is_empty());
+}
+
+#[test]
+fn memory_unlock_all_domains_disabled_is_a_zero_write_noop() {
+    let mut hw = FakeTpcEdit::tu106();
+    seed_tu106_memory_fuses(&mut hw);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let report = cf::run_fbp_rop_edit(
+        &mut hw,
+        &mut shadows,
+        cf::FbpRopEditOptions::default(),
+    );
+    assert_eq!(report.result, Err(cf::FbpRopEditError::NoTargets));
+    assert!(hw.writes.is_empty());
 }
 
 #[test]
