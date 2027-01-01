@@ -5322,13 +5322,17 @@ fn execute_fbp_rop_edit(
     report.fuse_ctrl_at_idle = trace.ctrl_at_idle;
     report.fuse_ctrl_sense_saw_nonidle = trace.saw_nonidle;
     report.fuse_ctrl_sense_polls = trace.polls;
+    // A successful Row-0/1 sense is irreversible for this boot even if the
+    // later DEBUGCTRL restore readback fails. Keep EN_SW_OVERRIDE enabled on
+    // every such error path, matching the TPC stage's post-sense handling.
+    report.sense_done = sense_result.is_ok();
     io.write32(FUSE_DEBUGCTRL, report.debugctrl_before);
     report.debugctrl_after = io.read32(FUSE_DEBUGCTRL);
     if report.debugctrl_after != report.debugctrl_before {
         return Err(FbpRopEditError::DebugCtrlRestore);
     }
     match sense_result {
-        Ok(()) => report.sense_done = true,
+        Ok(()) => {},
         Err(Error::WdataNonZero) => return Err(FbpRopEditError::WdataNonZero),
         Err(Error::SenseFailed) => return Err(FbpRopEditError::SenseFailed),
         Err(Error::SenseTimeout) => return Err(FbpRopEditError::SenseTimeout),
