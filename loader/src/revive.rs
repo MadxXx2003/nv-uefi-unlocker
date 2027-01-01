@@ -1368,7 +1368,7 @@ fn sbr_gpu_impl(
         let post_cmd = unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams {
-                    handle: *handle,
+                    handle: sib.handle,
                     agent: boot::image_handle(),
                     controller: None,
                 },
