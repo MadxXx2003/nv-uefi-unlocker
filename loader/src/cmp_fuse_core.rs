@@ -5212,6 +5212,7 @@ fn execute_fbp_rop_edit(
 
     if options.fbp {
         report.fbp.target_mask = fbp_rop_mask_from_status(
+            report.fbp.opt_before,
             report.fbp.ctrl_before,
             report.fbp.defective_before,
             report.fbp.disable_cp_before,
@@ -5220,6 +5221,7 @@ fn execute_fbp_rop_edit(
     }
     if options.fbpa {
         report.fbpa.target_mask = fbp_rop_mask_from_status(
+            report.fbpa.opt_before,
             report.fbpa.ctrl_before,
             report.fbpa.defective_before,
             report.fbpa.disable_cp_before,
@@ -5228,6 +5230,7 @@ fn execute_fbp_rop_edit(
     }
     if options.fbio {
         report.fbio.target_mask = fbp_rop_mask_from_status(
+            report.fbio.opt_before,
             report.fbio.ctrl_before,
             report.fbio.defective_before,
             report.fbio.disable_cp_before,
@@ -5241,6 +5244,7 @@ fn execute_fbp_rop_edit(
         )
         .ok_or(FbpRopEditError::Preflight)?;
         report.rop_l2.target_mask = fbp_rop_mask_from_status(
+            report.rop_l2.opt_before,
             report.rop_l2.opt_before,
             report.rop_l2.defective_before,
             report.rop_l2.disable_cp_before,
