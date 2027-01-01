@@ -2104,7 +2104,7 @@ fn fbp_rop_experiments_are_read_only_and_fail_closed() {
 
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
     let fbp = cf::run_fbp_rop_edit(&mut hw, &mut shadows);
-    assert_eq!(fbp.result, Err(cf::FbpRopEditError::WritePathUnverified));
+    assert_eq!(fbp.result, Err(cf::FbpRopEditError::ParentPartitionAbsent));
     assert_eq!(fbp.gr_topo, 0x0603_0003);
     assert_eq!(fbp.rop_count, 3);
     assert_eq!(fbp.fbio_slots, 6);
@@ -2117,8 +2117,15 @@ fn fbp_rop_experiments_are_read_only_and_fail_closed() {
     assert!(hw.writes.is_empty(), "FBP/ROP audit must issue zero MMIO writes");
 
     let rop = cf::run_rop_l2_edit(&mut hw, &mut shadows);
-    assert_eq!(rop.result, Err(cf::FbpRopEditError::WritePathUnverified));
+    assert_eq!(rop.result, Err(cf::FbpRopEditError::ParentPartitionAbsent));
     assert!(hw.writes.is_empty(), "ROP-only audit must issue zero MMIO writes");
+
+    // A partial/mismatched parent signature is not mislabelled as a
+    // confirmed absent partition, but it still cannot fall through to writes.
+    hw.mmio.insert(cf::FUSE_OPT_FBIO_DISABLE_AUDIT, 0);
+    let unconfirmed = cf::run_fbp_rop_edit(&mut hw, &mut shadows);
+    assert_eq!(unconfirmed.result, Err(cf::FbpRopEditError::WritePathUnverified));
+    assert!(hw.writes.is_empty(), "unverified layout must also issue zero MMIO writes");
 }
 
 #[test]
