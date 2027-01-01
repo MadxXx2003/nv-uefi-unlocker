@@ -4992,11 +4992,19 @@ impl FbpRopEditReport {
     }
 }
 
-fn fbp_rop_mask_from_status(_opt: u32, defective: u32, disable_cp: u32, status: u32) -> u32 {
-    // Mirror TPC unlock selection: effective STATUS minus DEFECTIVE/CP.
-    // OPT is preserved separately and need not carry the active disable when
-    // the effective cut is currently asserted through CTRL_OPT alone.
-    status & !(defective | disable_cp)
+fn fbp_rop_mask_from_status(
+    opt: u32,
+    ctrl: u32,
+    defective: u32,
+    disable_cp: u32,
+    status: u32,
+) -> u32 {
+    // Mirror TPC unlock selection but first restrict it to requested disable
+    // positions present in either OPT or CTRL. This masks out the upper
+    // product-disabled FBP STATUS bits (the user's FBP STATUS is 0xf8 but its
+    // target OPT/CTRL request is only bit 3), while still supporting a
+    // CTRL-only effective cut when OPT is already clear.
+    (opt | ctrl) & status & !(defective | disable_cp)
 }
 
 fn fbp_rop_status_mask(words: &[u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT], ltc_per_fbp: u32) -> Option<u32> {
@@ -5204,7 +5212,7 @@ fn execute_fbp_rop_edit(
 
     if options.fbp {
         report.fbp.target_mask = fbp_rop_mask_from_status(
-            report.fbp.opt_before,
+            report.fbp.ctrl_before,
             report.fbp.defective_before,
             report.fbp.disable_cp_before,
             report.fbp.status_before,
@@ -5212,7 +5220,7 @@ fn execute_fbp_rop_edit(
     }
     if options.fbpa {
         report.fbpa.target_mask = fbp_rop_mask_from_status(
-            report.fbpa.opt_before,
+            report.fbpa.ctrl_before,
             report.fbpa.defective_before,
             report.fbpa.disable_cp_before,
             report.fbpa.status_before,
@@ -5220,7 +5228,7 @@ fn execute_fbp_rop_edit(
     }
     if options.fbio {
         report.fbio.target_mask = fbp_rop_mask_from_status(
-            report.fbio.opt_before,
+            report.fbio.ctrl_before,
             report.fbio.defective_before,
             report.fbio.disable_cp_before,
             report.fbio.status_before,
