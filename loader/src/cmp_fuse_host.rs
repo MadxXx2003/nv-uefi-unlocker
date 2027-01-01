@@ -1193,183 +1193,97 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 /// FUSE_WDATA and never issues CMD_WRITE. Failure restores the target
 /// OPT/CTRL/DEFECTIVE/DISABLE_CP shadows; after Row-0/1 sense it keeps
 /// EN_SW_OVERRIDE=1.
-/// Read-only audit for the legacy TU106 FBP/ROP marker. This stage
-/// never performs Row-0/1 re-sense, shadow restoration, or target writes.
-/// The core identifies the captured three-FBP/six-LTC topology as
-/// ParentPartitionAbsent; any other unvalidated layout remains fail-closed.
+/// Apply the independently selected TU106 FBP/FBPA/FBIO/ROP-L2
+/// volatile fuse-shadow edits after the payload/selector stage. All selected
+/// domains share one Row-0/1 sense, one 960-word shadow restore, and one
+/// readback/rollback transaction. Never writes FUSE_WDATA or CMD_WRITE.
 pub fn run_fbp_rop_edit(
     gpu: &TxGpu,
+    options: cf::FbpRopEditOptions,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
-    info!("FBP-ROP-EDIT: READ-ONLY AUDIT ONLY - target writes disabled until coordinated FBP/FBPA/FBIO/ROP topology and post-DevInit relatch are proven");
-    // Capture the live state separately from the core's topology snapshot.
-    // This is an audit-only path: no target write is attempted or rolled back.
-    let boot0 = gpu.read32_raw(0x0000);
-    let fuse_ctrl = gpu.read32_raw(cf::FUSE_CTRL);
-    let debugctrl = gpu.read32_raw(cf::FUSE_DEBUGCTRL);
-    let en_sw = gpu.read32_raw(cf::FUSE_EN_SW_OVERRIDE);
-    let wdata = gpu.read32_raw(cf::FUSE_WDATA);
-    let fbp_opt = gpu.read32_raw(cf::FUSE_OPT_FBP_DISABLE);
-    let fbp_def = gpu.read32_raw(cf::FUSE_OPT_FBP_DEFECTIVE);
-    let fbp_cp = gpu.read32_raw(cf::FUSE_OPT_FBP_DISABLE_CP);
-    let fbp_ctrl = gpu.read32_raw(cf::FUSE_CTRL_OPT_FBP);
-    let fbp_status = gpu.read32_raw(cf::FUSE_STATUS_OPT_FBP);
-    let rop_opt = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DISABLE);
-    let rop_def = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DEFECTIVE);
-    let rop_cp = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DISABLE_CP);
-    let rop_status = gpu.read32_raw(cf::FUSE_STATUS_OPT_ROP_L2_FBP3);
-    let fbio_opt = gpu.read32_raw(cf::FUSE_OPT_FBIO_DISABLE_AUDIT);
-    let fbio_status = gpu.read32_raw(cf::FUSE_STATUS_FBIO_AUDIT);
-    let fbpa_opt = gpu.read32_raw(cf::FUSE_OPT_FBPA_DISABLE_AUDIT);
-    let fbpa_status = gpu.read32_raw(cf::FUSE_STATUS_FBPA_AUDIT);
     info!(
-        "FBP-ROP-EDIT: PREFLIGHT PMC_BOOT_0={boot0:#010x} die_id={:#x} FUSE_CTRL={fuse_ctrl:#010x} DEBUGCTRL={debugctrl:#010x} EN_SW={en_sw:#010x} WDATA={wdata:#010x}",
-        (boot0 >> 20) & 0xfff
-    );
-    info!(
-        "FBP-ROP-EDIT: PREFLIGHT FBP3 OPT={fbp_opt:#010x} DEF={fbp_def:#010x} CP={fbp_cp:#010x} CTRL={fbp_ctrl:#010x} STATUS={fbp_status:#010x} | ROP/L2 slice3 OPT={rop_opt:#010x} DEF={rop_def:#010x} CP={rop_cp:#010x} STATUS={rop_status:#010x}"
-    );
-    info!(
-        "FBP-ROP-EDIT: READ-ONLY AUDIT FBIO OPT/STATUS={fbio_opt:#010x}/{fbio_status:#010x} FBPA OPT/STATUS={fbpa_opt:#010x}/{fbpa_status:#010x} (these resources are never written)"
+        "FBP-ROP-EDIT: BEGIN FBP={} FBPA={} FBIO={} ROP_L2={} (TU106 die-id 0x166; one Row-0/1 sense; no OTP write)",
+        options.fbp, options.fbpa, options.fbio, options.rop_l2
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    info!("FBP-ROP-EDIT: no Row-0/1 sense, no shadow restoration, no target writes");
-    let report = cf::run_fbp_rop_edit(&mut io, &mut shadows);
-    info!(
-        "FBP-ROP-EDIT: AUDIT FBP candidate OPT={:#010x} CTRL={:#010x} STATUS={:#010x} | ROP/L2 candidate OPT={:#010x} STATUS={:#010x}",
-        report.fbp_disable_after, report.fbp_ctrl_after, report.fbp_status_after,
-        report.rop_disable_after, report.rop_status_after
-    );
-    info!(
-        "FBP-ROP-EDIT: AUDIT WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
-        report.wdata, report.fbio_disable_audit, report.fbio_status_audit,
-        report.fbpa_disable_audit, report.fbpa_status_audit,
-        report.shadows_restored, report.shadow_restore_failed
-    );
-    info!(
-        "FBP-ROP-EDIT: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} RING_ENUM_LTC={:#010x} LTC_PER_FBP={} ACTIVE_FBP_MASK={:#x} ACTIVE_LTC_MASKS={:#x?}",
-        report.gr_topo, report.rop_count, report.fbio_slots,
-        cf::ring_enum_count(report.ring_enum_fbp), cf::ring_enum_count(report.ring_enum_ltc),
-        report.ptop_ltc_per_fbp, report.active_fbp_mask, report.active_ltc_mask_by_fbp
-    );
-    info!(
-        "FBP-ROP-EDIT: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
-        report.rop_status_by_fbp[0], report.rop_status_by_fbp[1],
-        report.rop_status_by_fbp[2], report.rop_status_by_fbp[3]
-    );
-    info!(
-        "FBP-ROP-EDIT: SUMMARY DIE={:#x} result={:?} EN_SW(before)={:#x} FBP OPT={:#x}->{:#x} CTRL={:#x}->{:#x} STATUS={:#x}->{:#x} ROP/L2 OPT={:#x}->{:#x} STATUS={:#x}->{:#x}",
-        report.die_id, report.result, report.en_sw_before,
-        report.fbp_disable_before, report.fbp_disable_after,
-        report.fbp_ctrl_before, report.fbp_ctrl_after,
-        report.fbp_status_before, report.fbp_status_after,
-        report.rop_disable_before, report.rop_disable_after,
-        report.rop_status_before, report.rop_status_after
-    );
-    match report.result {
-        Ok(()) => {
-            info!("FBP-ROP-EDIT: AUDIT COMPLETE - no target writes issued; no unlock was performed");
-            Ok(report)
-        }
-        Err(cf::FbpRopEditError::ParentPartitionAbsent) => {
-            info!("FBP-ROP-EDIT: RESULT REFUSED - live topology confirms FBP3/FBPA3/FBIO3 absent; ROP/L2 positions 6-7 belong to that absent partition; no re-sense or target writes issued");
-            Err(crate::tx::TxError::ETpcEdit)
-        }
-        Err(cf::FbpRopEditError::WritePathUnverified) => {
-            info!("FBP-ROP-EDIT: RESULT REFUSED - audit complete; no writes issued. FBIO/FBPA remain disabled in the old experiment and no post-DevInit topology commit exists.");
-            Err(crate::tx::TxError::ETpcEdit)
-        }
-        Err(e) => {
-            info!("FBP-ROP-EDIT: RESULT FAILED error={e:?} - read-only preflight refused; no target writes issued");
-            Err(crate::tx::TxError::ETpcEdit)
-        }
-    }
-}
+    let report = cf::run_fbp_rop_edit(&mut io, &mut shadows, options);
 
-pub fn run_rop_l2_edit(
-    gpu: &TxGpu,
-) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
-    info!("ROP-L2-ONLY: READ-ONLY AUDIT ONLY - ROP/L2 writes disabled until parent FBP/FBPA/FBIO topology is proven");
-    // Capture the live state separately from the core's topology snapshot.
-    // This is an audit-only path: no target write is attempted or rolled back.
-    let boot0 = gpu.read32_raw(0x0000);
-    let fuse_ctrl = gpu.read32_raw(cf::FUSE_CTRL);
-    let debugctrl = gpu.read32_raw(cf::FUSE_DEBUGCTRL);
-    let en_sw = gpu.read32_raw(cf::FUSE_EN_SW_OVERRIDE);
-    let wdata = gpu.read32_raw(cf::FUSE_WDATA);
-    let fbp_opt = gpu.read32_raw(cf::FUSE_OPT_FBP_DISABLE);
-    let fbp_def = gpu.read32_raw(cf::FUSE_OPT_FBP_DEFECTIVE);
-    let fbp_cp = gpu.read32_raw(cf::FUSE_OPT_FBP_DISABLE_CP);
-    let fbp_ctrl = gpu.read32_raw(cf::FUSE_CTRL_OPT_FBP);
-    let fbp_status = gpu.read32_raw(cf::FUSE_STATUS_OPT_FBP);
-    let rop_opt = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DISABLE);
-    let rop_def = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DEFECTIVE);
-    let rop_cp = gpu.read32_raw(cf::FUSE_OPT_ROP_L2_DISABLE_CP);
-    let rop_status = gpu.read32_raw(cf::FUSE_STATUS_OPT_ROP_L2_FBP3);
-    let fbio_opt = gpu.read32_raw(cf::FUSE_OPT_FBIO_DISABLE_AUDIT);
-    let fbio_status = gpu.read32_raw(cf::FUSE_STATUS_FBIO_AUDIT);
-    let fbpa_opt = gpu.read32_raw(cf::FUSE_OPT_FBPA_DISABLE_AUDIT);
-    let fbpa_status = gpu.read32_raw(cf::FUSE_STATUS_FBPA_AUDIT);
     info!(
-        "ROP-L2-ONLY: PREFLIGHT PMC_BOOT_0={boot0:#010x} die_id={:#x} FUSE_CTRL={fuse_ctrl:#010x} DEBUGCTRL={debugctrl:#010x} EN_SW={en_sw:#010x} WDATA={wdata:#010x}",
-        (boot0 >> 20) & 0xfff
+        "FBP-ROP-EDIT: PREFLIGHT PMC_BOOT_0={:#010x} DIE={:#x} FUSE_CTRL={:#010x} DEBUGCTRL={:#010x}->{:#010x} EN_SW={:#x}->{:#x} WDATA={:#010x}",
+        report.pmc_boot_0, report.die_id, report.fuse_ctrl_before,
+        report.debugctrl_before, report.debugctrl_after,
+        report.en_sw_before, report.en_sw_after, report.wdata
     );
     info!(
-        "ROP-L2-ONLY: PREFLIGHT FBP3 OPT={fbp_opt:#010x} DEF={fbp_def:#010x} CP={fbp_cp:#010x} CTRL={fbp_ctrl:#010x} STATUS={fbp_status:#010x} | ROP/L2 slice3 OPT={rop_opt:#010x} DEF={rop_def:#010x} CP={rop_cp:#010x} STATUS={rop_status:#010x}"
+        "FBP-ROP-EDIT: FBP mask={:#x} OPT={:#010x}->{:#010x} DEF={:#010x}->{:#010x} CP={:#010x}->{:#010x} CTRL={:#010x}->{:#010x} STATUS={:#010x}->{:#010x}",
+        report.fbp.target_mask,
+        report.fbp.opt_before, report.fbp.opt_after,
+        report.fbp.defective_before, report.fbp.defective_after,
+        report.fbp.disable_cp_before, report.fbp.disable_cp_after,
+        report.fbp.ctrl_before, report.fbp.ctrl_after,
+        report.fbp.status_before, report.fbp.status_after
     );
     info!(
-        "ROP-L2-ONLY: READ-ONLY AUDIT FBIO OPT/STATUS={fbio_opt:#010x}/{fbio_status:#010x} FBPA OPT/STATUS={fbpa_opt:#010x}/{fbpa_status:#010x} (these resources are never written)"
-    );
-    let mut io = DirectMmio(gpu);
-    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    info!("ROP-L2-ONLY: no Row-0/1 sense, no shadow restoration, no target writes");
-    let report = cf::run_rop_l2_edit(&mut io, &mut shadows);
-    info!(
-        "ROP-L2-ONLY: AUDIT parent FBP OPT/CTRL/STATUS={:#010x}/{:#010x}/{:#010x} | ROP/L2 candidate OPT={:#010x} STATUS={:#010x}",
-        report.fbp_disable_after, report.fbp_ctrl_after, report.fbp_status_after,
-        report.rop_disable_after, report.rop_status_after
+        "FBP-ROP-EDIT: FBPA mask={:#x} OPT={:#010x}->{:#010x} DEF={:#010x}->{:#010x} CP={:#010x}->{:#010x} CTRL={:#010x}->{:#010x} STATUS={:#010x}->{:#010x}",
+        report.fbpa.target_mask,
+        report.fbpa.opt_before, report.fbpa.opt_after,
+        report.fbpa.defective_before, report.fbpa.defective_after,
+        report.fbpa.disable_cp_before, report.fbpa.disable_cp_after,
+        report.fbpa.ctrl_before, report.fbpa.ctrl_after,
+        report.fbpa.status_before, report.fbpa.status_after
     );
     info!(
-        "ROP-L2-ONLY: AUDIT WDATA={:#010x} FBIO OPT/STATUS={:#010x}/{:#010x} FBPA OPT/STATUS={:#010x}/{:#010x} shadows-restored={} restore-failed={}",
-        report.wdata, report.fbio_disable_audit, report.fbio_status_audit,
-        report.fbpa_disable_audit, report.fbpa_status_audit,
-        report.shadows_restored, report.shadow_restore_failed
+        "FBP-ROP-EDIT: FBIO mask={:#x} OPT={:#010x}->{:#010x} DEF={:#010x}->{:#010x} CP={:#010x}->{:#010x} CTRL={:#010x}->{:#010x} STATUS={:#010x}->{:#010x}",
+        report.fbio.target_mask,
+        report.fbio.opt_before, report.fbio.opt_after,
+        report.fbio.defective_before, report.fbio.defective_after,
+        report.fbio.disable_cp_before, report.fbio.disable_cp_after,
+        report.fbio.ctrl_before, report.fbio.ctrl_after,
+        report.fbio.disable_cp_before, report.fbio.status_after
     );
     info!(
-        "ROP-L2-ONLY: TOPOLOGY GR_TOPO={:#010x} ROP_COUNT={} FBIO_SLOTS={} RING_ENUM_FBP={:#010x} RING_ENUM_LTC={:#010x} LTC_PER_FBP={} ACTIVE_FBP_MASK={:#x} ACTIVE_LTC_MASKS={:#x?}",
-        report.gr_topo, report.rop_count, report.fbio_slots,
-        cf::ring_enum_count(report.ring_enum_fbp), cf::ring_enum_count(report.ring_enum_ltc),
-        report.ptop_ltc_per_fbp, report.active_fbp_mask, report.active_ltc_mask_by_fbp
+        "FBP-ROP-EDIT: ROP_L2 mask={:#x} OPT={:#010x}->{:#010x} DEF={:#010x}->{:#010x} CP={:#010x}->{:#010x} STATUS_FBP[0..3]={:#x?}->{:#x?}",
+        report.rop_l2.target_mask,
+        report.rop_l2.opt_before, report.rop_l2.opt_after,
+        report.rop_l2.defective_before, report.rop_l2.defective_after,
+        report.rop_l2.disable_cp_before, report.rop_l2.disable_cp_after,
+        report.rop_status_by_fbp, report.rop_status_after_by_fbp
     );
     info!(
-        "ROP-L2-ONLY: STATUS_OPT_ROP_L2_FBP words[0..3]={:#010x}/{:#010x}/{:#010x}/{:#010x}",
-        report.rop_status_by_fbp[0], report.rop_status_by_fbp[1],
-        report.rop_status_by_fbp[2], report.rop_status_by_fbp[3]
+        "FBP-ROP-EDIT: SENSE done={} polls={} nonidle={} shadows_changed={} restored={} restore_failed={} nonoverridable_dropped={} target_changed={} rollback={:?} en_sw_error_safe={:?}",
+        report.sense_done,
+        report.fuse_ctrl_sense_polls,
+        report.fuse_ctrl_sense_saw_nonidle,
+        report.shadows_changed_by_sense,
+        report.shadows_restored,
+        report.shadow_restore_failed,
+        report.non_overridable_dropped,
+        report.target_changed,
+        report.target_error_restored,
+        report.en_sw_error_safe
     );
     info!(
-        "ROP-L2-ONLY: SUMMARY DIE={:#x} result={:?} EN_SW(before)={:#x} FBP OPT={:#x}->{:#x} CTRL={:#x}->{:#x} STATUS={:#x}->{:#x} ROP/L2 OPT={:#x}->{:#x} STATUS={:#x}->{:#x}",
-        report.die_id, report.result, report.en_sw_before,
-        report.fbp_disable_before, report.fbp_disable_after,
-        report.fbp_ctrl_before, report.fbp_ctrl_after,
-        report.fbp_status_before, report.fbp_status_after,
-        report.rop_disable_before, report.rop_disable_after,
-        report.rop_status_before, report.rop_status_after
+        "FBP-ROP-EDIT: TOPOLOGY GR_TOPO={:#010x}->{:#010x} RING_ENUM_FBP={:#x}->{:#x} RING_ENUM_LTC={:#x}->{:#x} LTC_PER_FBP={} ACTIVE_FBP_MASK={:#x} ACTIVE_LTC_MASKS={:#x?} ROP_COUNT={} FBIO_SLOTS={}",
+        report.gr_topo_before, report.gr_topo_after,
+        report.ring_enum_fbp_before, report.ring_enum_fbp_after,
+        report.ring_enum_ltc_before, report.ring_enum_ltc_after,
+        report.ptop_ltc_per_fbp, report.active_fbp_mask,
+        report.active_ltc_mask_by_fbp, report.rop_count, report.fbio_slots
     );
     match report.result {
         Ok(()) => {
-            info!("ROP-L2-ONLY: AUDIT COMPLETE - no target writes issued; no unlock was performed");
+            info!(
+                "FBP-ROP-EDIT: RESULT OK - selected memory disable bits cleared and CTRL/STATUS readbacks verified; EN_SW_OVERRIDE=1; FUSE_WDATA=0; no CMD_WRITE/OTP"
+            );
             Ok(report)
         }
-        Err(cf::FbpRopEditError::ParentPartitionAbsent) => {
-            info!("ROP-L2-ONLY: RESULT REFUSED - live topology confirms the target LTC positions belong to absent FBP3; no re-sense or target writes issued");
-            Err(crate::tx::TxError::ETpcEdit)
-        }
-        Err(cf::FbpRopEditError::WritePathUnverified) => {
-            info!("ROP-L2-ONLY: RESULT REFUSED - audit complete; no writes issued. Enabling ROP/L2 while its parent FBP/FBPA/FBIO remain disabled is not a valid handoff.");
-            Err(crate::tx::TxError::ETpcEdit)
-        }
-        Err(e) => {
-            info!("ROP-L2-ONLY: RESULT FAILED error={e:?} - read-only preflight refused; no target writes issued");
+        Err(error) => {
+            info!(
+                "FBP-ROP-EDIT: RESULT FAILED {error:?} - target_rollback={:?} EN_SW_SAFE={:?}; TX will restore stock signature and take canonical failure unwind",
+                report.target_error_restored,
+                report.en_sw_error_safe
+            );
             Err(crate::tx::TxError::ETpcEdit)
         }
     }
