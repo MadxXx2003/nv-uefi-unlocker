@@ -1193,16 +1193,16 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 /// FUSE_WDATA and never issues CMD_WRITE. Failure restores the target
 /// OPT/CTRL/DEFECTIVE/DISABLE_CP shadows; after Row-0/1 sense it keeps
 /// EN_SW_OVERRIDE=1.
-/// Run the opt-in TU106 FBP3 + ROP/L2-slice3 experiment. The core
-/// performs Row-0/1 re-sense, volatile shadow restore, target writes and
-/// status/audit verification. FBIO/FBPA are read-only throughout.
+/// Read-only audit for the legacy TU106 FBP/ROP marker. This stage
+/// never performs Row-0/1 re-sense, shadow restoration, or target writes.
+/// The core identifies the captured three-FBP/six-LTC topology as
+/// ParentPartitionAbsent; any other unvalidated layout remains fail-closed.
 pub fn run_fbp_rop_edit(
     gpu: &TxGpu,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
     info!("FBP-ROP-EDIT: READ-ONLY AUDIT ONLY - target writes disabled until coordinated FBP/FBPA/FBIO/ROP topology and post-DevInit relatch are proven");
-    // Capture the exact live preflight state separately from the post-run
-    // report. This makes an early refusal distinguishable from a target write
-    // that was attempted and subsequently rolled back.
+    // Capture the live state separately from the core's topology snapshot.
+    // This is an audit-only path: no target write is attempted or rolled back.
     let boot0 = gpu.read32_raw(0x0000);
     let fuse_ctrl = gpu.read32_raw(cf::FUSE_CTRL);
     let debugctrl = gpu.read32_raw(cf::FUSE_DEBUGCTRL);
@@ -1268,8 +1268,12 @@ pub fn run_fbp_rop_edit(
     );
     match report.result {
         Ok(()) => {
-            info!("FBP-ROP-EDIT: RESULT OK - FBP3 and ROP/L2 slice3 disable shadows cleared and status verified; FBIO/FBPA unchanged; volatile only, no OTP");
+            info!("FBP-ROP-EDIT: AUDIT COMPLETE - no target writes issued; no unlock was performed");
             Ok(report)
+        }
+        Err(cf::FbpRopEditError::ParentPartitionAbsent) => {
+            info!("FBP-ROP-EDIT: RESULT REFUSED - live topology confirms FBP3/FBPA3/FBIO3 absent; ROP/L2 positions 6-7 belong to that absent partition; no re-sense or target writes issued");
+            Err(crate::tx::TxError::ETpcEdit)
         }
         Err(cf::FbpRopEditError::WritePathUnverified) => {
             info!("FBP-ROP-EDIT: RESULT REFUSED - audit complete; no writes issued. FBIO/FBPA remain disabled in the old experiment and no post-DevInit topology commit exists.");
@@ -1286,9 +1290,8 @@ pub fn run_rop_l2_edit(
     gpu: &TxGpu,
 ) -> Result<cf::FbpRopEditReport, crate::tx::TxError> {
     info!("ROP-L2-ONLY: READ-ONLY AUDIT ONLY - ROP/L2 writes disabled until parent FBP/FBPA/FBIO topology is proven");
-    // Capture the exact live preflight state separately from the post-run
-    // report. This makes an early refusal distinguishable from a target write
-    // that was attempted and subsequently rolled back.
+    // Capture the live state separately from the core's topology snapshot.
+    // This is an audit-only path: no target write is attempted or rolled back.
     let boot0 = gpu.read32_raw(0x0000);
     let fuse_ctrl = gpu.read32_raw(cf::FUSE_CTRL);
     let debugctrl = gpu.read32_raw(cf::FUSE_DEBUGCTRL);
@@ -1354,8 +1357,12 @@ pub fn run_rop_l2_edit(
     );
     match report.result {
         Ok(()) => {
-            info!("ROP-L2-ONLY: RESULT OK - ROP/L2 slice3 disable shadows cleared and status verified; FBP3 untouched; FBIO/FBPA unchanged; volatile only, no OTP");
+            info!("ROP-L2-ONLY: AUDIT COMPLETE - no target writes issued; no unlock was performed");
             Ok(report)
+        }
+        Err(cf::FbpRopEditError::ParentPartitionAbsent) => {
+            info!("ROP-L2-ONLY: RESULT REFUSED - live topology confirms the target LTC positions belong to absent FBP3; no re-sense or target writes issued");
+            Err(crate::tx::TxError::ETpcEdit)
         }
         Err(cf::FbpRopEditError::WritePathUnverified) => {
             info!("ROP-L2-ONLY: RESULT REFUSED - audit complete; no writes issued. Enabling ROP/L2 while its parent FBP/FBPA/FBIO remain disabled is not a valid handoff.");
