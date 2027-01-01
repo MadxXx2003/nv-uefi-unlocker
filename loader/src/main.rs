@@ -1672,7 +1672,7 @@ so no transaction was attempted and nothing was written"
         // booter and failing at the post-boot gate preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan || rop_l2_unlock_plan)
+            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan || fbp_rop_unlock_plan.is_some())
         {
             info!(
                 "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe/tx-fbp-rop-unlock/tx-rop-l2-only require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
@@ -1726,7 +1726,6 @@ so no transaction was attempted and nothing was written"
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
         fbp_rop_unlock: fbp_rop_unlock_plan,
-        rop_l2_unlock: rop_l2_unlock_plan,
         wdata_probe: wdata_probe_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
