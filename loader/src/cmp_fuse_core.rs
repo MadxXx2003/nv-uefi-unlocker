@@ -4859,9 +4859,12 @@ pub enum FbpRopEditError {
     TargetStatus,
     AuditChanged,
     RollbackFailed,
-    /// The old TU106 target write sequence is not a complete memory-partition
-    /// transition: FBPA/FBIO stay disabled and post-DevInit topology is not
-    /// verified. This is a deliberate fail-closed result; no writes are issued.
+    /// The captured three-FBP/six-LTC layout confirms FBP3 and its memory
+    /// parents are absent; ROP/L2 positions 6-7 map to that missing partition.
+    /// This is a deliberate read-only refusal; no re-sense or writes are issued.
+    ParentPartitionAbsent,
+    /// No complete, validated coordinated memory-partition handoff is known.
+    /// This is a deliberate fail-closed result; no writes are issued.
     WritePathUnverified,
 }
 
@@ -5006,7 +5009,31 @@ fn execute_fbp_rop_edit(
         return Err(FbpRopEditError::WdataNonZero);
     }
 
-    Err(FbpRopEditError::WritePathUnverified)
+    const FBP3_BIT: u32 = 1 << 3;
+    const FBP3_LTC_MASK: u32 = 0x3;
+    const FBP3_ROP_L2_MASK: u32 = 0xc0;
+    let parent_partition_absent =
+        report.rop_count == 3
+            && report.fbio_slots == 6
+            && ring_enum_count(report.ring_enum_fbp) == 3
+            && ring_enum_count(report.ring_enum_ltc) == 6
+            && report.ptop_ltc_per_fbp == 2
+            && report.active_fbp_mask == 0x7
+            && report.active_ltc_mask_by_fbp == [0x3, 0x3, 0x3, 0x0]
+            && report.fbp_disable_before & FBP3_BIT != 0
+            && report.fbp_status_before & FBP3_BIT != 0
+            && report.fbpa_disable_audit & FBP3_BIT != 0
+            && report.fbpa_status_audit & FBP3_BIT != 0
+            && report.fbio_disable_audit & FBP3_BIT != 0
+            && report.fbio_status_audit & FBP3_BIT != 0
+            && report.rop_disable_before & FBP3_ROP_L2_MASK == FBP3_ROP_L2_MASK
+            && report.rop_status_by_fbp[3] & FBP3_LTC_MASK == FBP3_LTC_MASK;
+
+    if parent_partition_absent {
+        Err(FbpRopEditError::ParentPartitionAbsent)
+    } else {
+        Err(FbpRopEditError::WritePathUnverified)
+    }
 }
 
 pub fn run_fbp_rop_edit(
