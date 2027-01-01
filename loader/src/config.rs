@@ -472,6 +472,30 @@ pub fn cmp_gen3() -> bool {
     flag(FlagArm::CmpGen3)
 }
 
+/// Four reverse-gated TU106 memory-partition controls. Each defaults ON;
+/// the matching tx-no-* marker or an explicit false value disables only
+/// that domain. tx.ini wins when set; init() already refuses a key/marker
+/// collision so there is no silent precedence.
+#[cfg(feature = "tx")]
+pub fn fbp_unlock() -> bool {
+    ini().and_then(|r| r.fbp_unlock).unwrap_or(!probe("\\tx-no-fbp-unlock.txt"))
+}
+
+#[cfg(feature = "tx")]
+pub fn fbpa_unlock() -> bool {
+    ini().and_then(|r| r.fbpa_unlock).unwrap_or(!probe("\\tx-no-fbpa-unlock.txt"))
+}
+
+#[cfg(feature = "tx")]
+pub fn fbio_unlock() -> bool {
+    ini().and_then(|r| r.fbio_unlock).unwrap_or(!probe("\\tx-no-fbio-unlock.txt"))
+}
+
+#[cfg(feature = "tx")]
+pub fn rop_l2_unlock() -> bool {
+    ini().and_then(|r| r.rop_l2_unlock).unwrap_or(!probe("\\tx-no-rop-l2-unlock.txt"))
+}
+
 /// Volatile Quadro hardware-graphics override (Ampere/Ada `0x823808` behind
 /// `FEAT_OVR_PLM`; Turing `0x409654` behind `FEAT_PLM`). Default ON since rc6
 /// (reverse gating: the previous opt-in grading is inverted). `quadro = false`
