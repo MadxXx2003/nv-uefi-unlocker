@@ -1814,6 +1814,65 @@ impl FakeTpcEdit {
         self.mmio.insert(status, (self.high_status & !wmask) | low);
     }
 
+    fn refresh_memory_status(&mut self) {
+        let value = |mmio: &BTreeMap<u32, u32>, off: u32| {
+            mmio.get(&off).copied().unwrap_or(0)
+        };
+
+        // Preserve the non-addressable upper FBP status bits from the capture
+        // (FBP index 3+ are product-disabled); only bit 3 is targeted here.
+        let fbp_opt = value(&self.mmio, cf::FUSE_OPT_FBP_DISABLE);
+        let fbp_def = value(&self.mmio, cf::FUSE_OPT_FBP_DEFECTIVE);
+        let fbp_cp = value(&self.mmio, cf::FUSE_OPT_FBP_DISABLE_CP);
+        let fbp_ctrl = value(&self.mmio, cf::FUSE_CTRL_OPT_FBP);
+        let fbp_old = value(&self.mmio, cf::FUSE_STATUS_OPT_FBP);
+        if self.stuck_reg != Some(cf::FUSE_STATUS_OPT_FBP) {
+            self.mmio.insert(
+                cf::FUSE_STATUS_OPT_FBP,
+                (fbp_old & !0x0f) | ((fbp_opt | fbp_def | fbp_cp | fbp_ctrl) & 0x0f),
+            );
+        }
+
+        for (opt, def, cp, ctrl, status) in [
+            (
+                cf::FUSE_OPT_FBPA_DISABLE,
+                cf::FUSE_OPT_FBPA_DEFECTIVE,
+                cf::FUSE_OPT_FBPA_DISABLE_CP,
+                cf::FUSE_CTRL_OPT_FBPA,
+                cf::FUSE_STATUS_OPT_FBPA,
+            ),
+            (
+                cf::FUSE_OPT_FBIO_DISABLE,
+                cf::FUSE_OPT_FBIO_DEFECTIVE,
+                cf::FUSE_OPT_FBIO_DISABLE_CP,
+                cf::FUSE_CTRL_OPT_FBIO,
+                cf::FUSE_STATUS_OPT_FBIO,
+            ),
+        ] {
+            if self.stuck_reg != Some(status) {
+                self.mmio.insert(status, value(&self.mmio, opt)
+                    | value(&self.mmio, def)
+                    | value(&self.mmio, cp)
+                    | value(&self.mmio, ctrl));
+            }
+        }
+
+        // The per-FBP status words are the readback plane for the flattened
+        // ROP/L2 disable mask. The user's capture has two LTCs per FBP.
+        let per_fbp = (value(&self.mmio, cf::PTOP_LTC_PER_FBP) & 0x1f).max(1);
+        let ltc_mask = (1u32 << per_fbp) - 1;
+        let combined = value(&self.mmio, cf::FUSE_OPT_ROP_L2_DISABLE)
+            | value(&self.mmio, cf::FUSE_OPT_ROP_L2_DEFECTIVE)
+            | value(&self.mmio, cf::FUSE_OPT_ROP_L2_DISABLE_CP);
+        for index in 0..cf::FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+            let status = cf::FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4;
+            if self.stuck_reg == Some(status) {
+                continue;
+            }
+            self.mmio.insert(status, (combined >> (index as u32 * per_fbp)) & ltc_mask);
+        }
+    }
+
     fn refresh_gpc_status(&mut self) {
         if self.gpc_openable {
             let gd = *self.mmio.get(&cf::FUSE_OPT_GPC_DISABLE).unwrap_or(&0);
@@ -2009,6 +2068,26 @@ impl FakeTpcEdit {
             return;
         }
         self.mmio.insert(offset, value);
+        if matches!(
+            offset,
+            cf::FUSE_OPT_FBP_DISABLE
+                | cf::FUSE_OPT_FBP_DEFECTIVE
+                | cf::FUSE_OPT_FBP_DISABLE_CP
+                | cf::FUSE_CTRL_OPT_FBP
+                | cf::FUSE_OPT_FBPA_DISABLE
+                | cf::FUSE_OPT_FBPA_DEFECTIVE
+                | cf::FUSE_OPT_FBPA_DISABLE_CP
+                | cf::FUSE_CTRL_OPT_FBPA
+                | cf::FUSE_OPT_FBIO_DISABLE
+                | cf::FUSE_OPT_FBIO_DEFECTIVE
+                | cf::FUSE_OPT_FBIO_DISABLE_CP
+                | cf::FUSE_CTRL_OPT_FBIO
+                | cf::FUSE_OPT_ROP_L2_DISABLE
+                | cf::FUSE_OPT_ROP_L2_DEFECTIVE
+                | cf::FUSE_OPT_ROP_L2_DISABLE_CP
+        ) {
+            self.refresh_memory_status();
+        }
         let mut edited_gpc = None;
         for gpc in 0..self.gpcs {
             let (opt, def, cp, ctrl, _) = cf::tpc_edit_regs(gpc);
