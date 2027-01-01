@@ -1240,7 +1240,7 @@ pub fn run_fbp_rop_edit(
         report.fbio.defective_before, report.fbio.defective_after,
         report.fbio.disable_cp_before, report.fbio.disable_cp_after,
         report.fbio.ctrl_before, report.fbio.ctrl_after,
-        report.fbio.disable_cp_before, report.fbio.status_after
+        report.fbio.status_before, report.fbio.status_after
     );
     info!(
         "FBP-ROP-EDIT: ROP_L2 mask={:#x} OPT={:#010x}->{:#010x} DEF={:#010x}->{:#010x} CP={:#010x}->{:#010x} STATUS_FBP[0..3]={:#x?}->{:#x?}",
