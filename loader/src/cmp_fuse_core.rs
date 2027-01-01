@@ -4922,137 +4922,892 @@ impl FbpRopEditReport {
     }
 }
 
-/// Read-only FBP/ROP audit. The former write experiment targeted physical
-/// FBP3 / flattened LTC positions 6-7. The TU106 capture enumerates only
-/// FBP0..2, with two LTCs each; FBP3 has no active LTCs and the matching
-/// FBP/FBPA/FBIO disable bits are set. This is a product-topology cut, not
-/// an active partition awaiting a different re-sense sequence. Never run
-/// Row-0 sense or target writes for this absent partition.
+/// TU106 memory-partition fuse-shadow controls. The FBPA/FBIO CTRL
+/// addresses are the Turing 0x21xxx mirrors of the documented 0x820814/818
+/// CTRL_OPT registers; FBP uses the directly captured 0x21938 register.
+/// ROP/L2 has no independent CTRL_OPT in the register map: its per-FBP
+/// STATUS_OPT_ROP_L2 words are committed through CTRL_OPT_FBP.
+pub const FUSE_OPT_FBP_DISABLE: u32 = 0x0002_1364;
+pub const FUSE_OPT_FBP_DEFECTIVE: u32 = 0x0002_15cc;
+pub const FUSE_OPT_FBP_DISABLE_CP: u32 = 0x0002_1234;
+pub const FUSE_CTRL_OPT_FBP: u32 = 0x0002_1938;
+pub const FUSE_STATUS_OPT_FBP: u32 = 0x0002_1d38;
+
+pub const FUSE_OPT_FBPA_DISABLE: u32 = 0x0002_1368;
+pub const FUSE_OPT_FBPA_DEFECTIVE: u32 = 0x0002_15d0;
+pub const FUSE_OPT_FBPA_DISABLE_CP: u32 = 0x0002_1454;
+pub const FUSE_CTRL_OPT_FBPA: u32 = 0x0002_1818;
+pub const FUSE_STATUS_OPT_FBPA: u32 = 0x0002_1c18;
+
+pub const FUSE_OPT_FBIO_DISABLE: u32 = 0x0002_136c;
+pub const FUSE_OPT_FBIO_DEFECTIVE: u32 = 0x0002_15d4;
+pub const FUSE_OPT_FBIO_DISABLE_CP: u32 = 0x0002_1460;
+pub const FUSE_CTRL_OPT_FBIO: u32 = 0x0002_1814;
+pub const FUSE_STATUS_OPT_FBIO: u32 = 0x0002_1c14;
+
+pub const FUSE_OPT_ROP_L2_DISABLE: u32 = 0x0002_12c4;
+pub const FUSE_OPT_ROP_L2_DEFECTIVE: u32 = 0x0002_15e8;
+pub const FUSE_OPT_ROP_L2_DISABLE_CP: u32 = 0x0002_12e4;
+pub const FUSE_STATUS_OPT_ROP_L2_FBP_BASE: u32 = 0x0002_1d70;
+pub const FUSE_STATUS_OPT_ROP_L2_FBP_COUNT: usize = 4;
+pub const PTOP_LTC_PER_FBP: u32 = 0x0002_2450;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FbpRopEditOptions {
+    pub fbp: bool,
+    pub fbpa: bool,
+    pub fbio: bool,
+    pub rop_l2: bool,
+}
+
+impl FbpRopEditOptions {
+    pub const fn any(self) -> bool {
+        self.fbp || self.fbpa || self.fbio || self.rop_l2
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FbpRopTargetState {
+    pub target_mask: u32,
+    pub opt_before: u32,
+    pub opt_after: u32,
+    pub defective_before: u32,
+    pub defective_after: u32,
+    pub disable_cp_before: u32,
+    pub disable_cp_after: u32,
+    pub ctrl_before: u32,
+    pub ctrl_after: u32,
+    pub status_before: u32,
+    pub status_after: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FbpRopEditError {
+    UnsupportedDie,
+    NoTargets,
+    Preflight,
+    WdataNonZero,
+    SenseFailed,
+    SenseTimeout,
+    DebugCtrlRestore,
+    ShadowRestore,
+    ShadowVerify,
+    TargetWrite,
+    TargetStatus,
+    RollbackFailed,
+    /// Retained for log compatibility with the previous audit implementation.
+    ParentPartitionAbsent,
+    /// Retained for log compatibility with the previous audit implementation.
+    WritePathUnverified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FbpRopEditReport {
+    pub result: Result<(), FbpRopEditError>,
+    pub options: FbpRopEditOptions,
+    pub pmc_boot_0: u32,
+    pub die_id: u32,
+    pub fuse_ctrl_before: u32,
+    pub debugctrl_before: u32,
+    pub debugctrl_armed: u32,
+    pub debugctrl_after: u32,
+    pub en_sw_before: u32,
+    pub en_sw_after: u32,
+    pub wdata: u32,
+    pub sense_done: bool,
+    pub fuse_ctrl_after_cmd: u32,
+    pub fuse_ctrl_at_idle: u32,
+    pub fuse_ctrl_sense_saw_nonidle: bool,
+    pub fuse_ctrl_sense_polls: u32,
+    pub shadows_changed_by_sense: u32,
+    pub shadows_restored: u32,
+    pub shadow_restore_failed: u32,
+    pub non_overridable_dropped: u32,
+    pub target_changed: bool,
+    pub target_error_restored: Option<bool>,
+    pub en_sw_error_safe: Option<bool>,
+    pub fbp: FbpRopTargetState,
+    pub fbpa: FbpRopTargetState,
+    pub fbio: FbpRopTargetState,
+    pub rop_l2: FbpRopTargetState,
+    pub rop_status_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+    pub rop_status_after_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+    pub gr_topo_before: u32,
+    pub gr_topo_after: u32,
+    pub ring_enum_fbp_before: u32,
+    pub ring_enum_fbp_after: u32,
+    pub ring_enum_ltc_before: u32,
+    pub ring_enum_ltc_after: u32,
+    pub ptop_ltc_per_fbp: u32,
+    pub active_fbp_mask: u32,
+    pub active_ltc_mask_by_fbp: [u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+    pub rop_count: u32,
+    pub fbio_slots: u32,
+}
+
+impl FbpRopEditReport {
+    fn new(options: FbpRopEditOptions) -> Self {
+        Self {
+            result: Ok(()),
+            options,
+            pmc_boot_0: 0,
+            die_id: 0,
+            fuse_ctrl_before: 0,
+            debugctrl_before: 0,
+            debugctrl_armed: 0,
+            debugctrl_after: 0,
+            en_sw_before: 0,
+            en_sw_after: 0,
+            wdata: 0,
+            sense_done: false,
+            fuse_ctrl_after_cmd: 0,
+            fuse_ctrl_at_idle: 0,
+            fuse_ctrl_sense_saw_nonidle: false,
+            fuse_ctrl_sense_polls: 0,
+            shadows_changed_by_sense: 0,
+            shadows_restored: 0,
+            shadow_restore_failed: 0,
+            non_overridable_dropped: 0,
+            target_changed: false,
+            target_error_restored: None,
+            en_sw_error_safe: None,
+            fbp: FbpRopTargetState::default(),
+            fbpa: FbpRopTargetState::default(),
+            fbio: FbpRopTargetState::default(),
+            rop_l2: FbpRopTargetState::default(),
+            rop_status_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+            rop_status_after_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+            gr_topo_before: 0,
+            gr_topo_after: 0,
+            ring_enum_fbp_before: 0,
+            ring_enum_fbp_after: 0,
+            ring_enum_ltc_before: 0,
+            ring_enum_ltc_after: 0,
+            ptop_ltc_per_fbp: 0,
+            active_fbp_mask: 0,
+            active_ltc_mask_by_fbp: [0; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT],
+            rop_count: 0,
+            fbio_slots: 0,
+        }
+    }
+}
+
+fn fbp_rop_mask_from_status(opt: u32, defective: u32, disable_cp: u32, status: u32) -> u32 {
+    opt & status & !(defective | disable_cp)
+}
+
+fn fbp_rop_status_mask(words: &[u32; FUSE_STATUS_OPT_ROP_L2_FBP_COUNT], ltc_per_fbp: u32) -> Option<u32> {
+    if ltc_per_fbp == 0 || ltc_per_fbp > 8 {
+        return None;
+    }
+    let mut mask = 0u32;
+    let mut index = 0usize;
+    while index < FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+        let shift = (index as u32) * ltc_per_fbp;
+        if shift + ltc_per_fbp > 32 {
+            return None;
+        }
+        let local_mask = (1u32 << ltc_per_fbp) - 1;
+        mask |= (words[index] & local_mask) << shift;
+        index += 1;
+    }
+    Some(mask)
+}
+
+fn fbp_rop_is_target_shadow(offset: u32, report: &FbpRopEditReport) -> bool {
+    (report.fbp.target_mask != 0
+        && matches!(
+            offset,
+            FUSE_OPT_FBP_DISABLE
+                | FUSE_OPT_FBP_DEFECTIVE
+                | FUSE_OPT_FBP_DISABLE_CP
+                | FUSE_CTRL_OPT_FBP
+        ))
+        || (report.fbpa.target_mask != 0
+            && matches!(
+                offset,
+                FUSE_OPT_FBPA_DISABLE
+                    | FUSE_OPT_FBPA_DEFECTIVE
+                    | FUSE_OPT_FBPA_DISABLE_CP
+                    | FUSE_CTRL_OPT_FBPA
+            ))
+        || (report.fbio.target_mask != 0
+            && matches!(
+                offset,
+                FUSE_OPT_FBIO_DISABLE
+                    | FUSE_OPT_FBIO_DEFECTIVE
+                    | FUSE_OPT_FBIO_DISABLE_CP
+                    | FUSE_CTRL_OPT_FBIO
+            ))
+        || (report.rop_l2.target_mask != 0
+            && matches!(
+                offset,
+                FUSE_OPT_ROP_L2_DISABLE
+                    | FUSE_OPT_ROP_L2_DEFECTIVE
+                    | FUSE_OPT_ROP_L2_DISABLE_CP
+                    | FUSE_CTRL_OPT_FBP
+            ))
+}
+
+fn fbp_rop_restore_register(io: &mut impl CmpIo, offset: u32, pre: u32) -> bool {
+    if bad(pre) {
+        return false;
+    }
+    if io.read32(offset) != pre {
+        io.write32(offset, pre);
+    }
+    io.read32(offset) == pre
+}
+
 fn execute_fbp_rop_edit(
     io: &mut impl CmpIo,
-    _shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    options: FbpRopEditOptions,
     report: &mut FbpRopEditReport,
-    _rop_only: bool,
 ) -> Result<(), FbpRopEditError> {
     let boot0 = io.read32(0);
+    report.pmc_boot_0 = boot0;
     report.die_id = (boot0 >> 20) & 0xfff;
     if bad(boot0) || report.die_id != 0x166 {
         return Err(FbpRopEditError::UnsupportedDie);
     }
+    if !options.any() {
+        return Err(FbpRopEditError::NoTargets);
+    }
+    let layout = tpc_die_layout(boot0).ok_or(FbpRopEditError::UnsupportedDie)?;
+    if layout.bank != TpcBankKind::Turing {
+        return Err(FbpRopEditError::UnsupportedDie);
+    }
 
-    let ctrl = io.read32(FUSE_CTRL);
-    let dbg = io.read32(FUSE_DEBUGCTRL);
+    report.fuse_ctrl_before = io.read32(FUSE_CTRL);
+    report.debugctrl_before = io.read32(FUSE_DEBUGCTRL);
+    report.debugctrl_after = report.debugctrl_before;
     report.en_sw_before = io.read32(FUSE_EN_SW_OVERRIDE);
+    report.en_sw_after = report.en_sw_before;
     report.wdata = io.read32(FUSE_WDATA);
-
-    report.gr_topo = io.read32(GR_TOPO_STATUS);
-    report.ring_enum_fbp = io.read32(RING_ENUM_FBP);
-    report.ring_enum_ltc = io.read32(RING_ENUM_LTC);
+    report.gr_topo_before = io.read32(GR_TOPO_STATUS);
+    report.gr_topo_after = report.gr_topo_before;
+    report.ring_enum_fbp_before = io.read32(RING_ENUM_FBP);
+    report.ring_enum_fbp_after = report.ring_enum_fbp_before;
+    report.ring_enum_ltc_before = io.read32(RING_ENUM_LTC);
+    report.ring_enum_ltc_after = report.ring_enum_ltc_before;
     report.ptop_ltc_per_fbp = io.read32(PTOP_LTC_PER_FBP) & 0x1f;
-    report.rop_count = gr_topo_rop_count(report.gr_topo);
-    report.fbio_slots = gr_topo_fbio_slots(report.gr_topo);
+    report.rop_count = gr_topo_rop_count(report.gr_topo_before);
+    report.fbio_slots = gr_topo_fbio_slots(report.gr_topo_before);
 
-    let fbp_opt = io.read32(FUSE_OPT_FBP_DISABLE);
-    let fbp_def = io.read32(FUSE_OPT_FBP_DEFECTIVE);
-    let fbp_cp = io.read32(FUSE_OPT_FBP_DISABLE_CP);
-    let fbp_ctrl = io.read32(FUSE_CTRL_OPT_FBP);
-    let fbp_status = io.read32(FUSE_STATUS_OPT_FBP);
-    let rop_opt = io.read32(FUSE_OPT_ROP_L2_DISABLE);
-    let rop_def = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
-    let rop_cp = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
+    // The control/status triplets are the actual effective override layers.
+    // CTRL_OPT_FBPA/FBIO are the Turing mirrors of 0x820818/0x820814.
+    report.fbp.opt_before = io.read32(FUSE_OPT_FBP_DISABLE);
+    report.fbp.defective_before = io.read32(FUSE_OPT_FBP_DEFECTIVE);
+    report.fbp.disable_cp_before = io.read32(FUSE_OPT_FBP_DISABLE_CP);
+    report.fbp.ctrl_before = io.read32(FUSE_CTRL_OPT_FBP);
+    report.fbp.status_before = io.read32(FUSE_STATUS_OPT_FBP);
+
+    report.fbpa.opt_before = io.read32(FUSE_OPT_FBPA_DISABLE);
+    report.fbpa.defective_before = io.read32(FUSE_OPT_FBPA_DEFECTIVE);
+    report.fbpa.disable_cp_before = io.read32(FUSE_OPT_FBPA_DISABLE_CP);
+    report.fbpa.ctrl_before = io.read32(FUSE_CTRL_OPT_FBPA);
+    report.fbpa.status_before = io.read32(FUSE_STATUS_OPT_FBPA);
+
+    report.fbio.opt_before = io.read32(FUSE_OPT_FBIO_DISABLE);
+    report.fbio.defective_before = io.read32(FUSE_OPT_FBIO_DEFECTIVE);
+    report.fbio.disable_cp_before = io.read32(FUSE_OPT_FBIO_DISABLE_CP);
+    report.fbio.ctrl_before = io.read32(FUSE_CTRL_OPT_FBIO);
+    report.fbio.status_before = io.read32(FUSE_STATUS_OPT_FBIO);
+
+    report.rop_l2.opt_before = io.read32(FUSE_OPT_ROP_L2_DISABLE);
+    report.rop_l2.defective_before = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
+    report.rop_l2.disable_cp_before = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
     for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
         report.rop_status_by_fbp[index] =
             io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
-        report.active_ltc_mask_by_fbp[index] = fbp_ltc_enable_mask(
-            report.rop_status_by_fbp[index], report.ptop_ltc_per_fbp,
-        );
+        report.active_ltc_mask_by_fbp[index] =
+            fbp_ltc_enable_mask(report.rop_status_by_fbp[index], report.ptop_ltc_per_fbp);
     }
-    report.active_fbp_mask = fbp_active_mask(fbp_status, ring_enum_count(report.ring_enum_fbp));
-    // Keep the legacy scalar diagnostic explicitly tied to physical FBP3;
-    // it is not a generic ROP/L2 status for the active GPU.
-    let rop_status = report.rop_status_by_fbp[3];
+    report.active_fbp_mask = fbp_active_mask(
+        report.fbp.status_before,
+        ring_enum_count(report.ring_enum_fbp_before),
+    );
 
-    // FBIO/FBPA are deliberately captured as part of the same partition
-    // state. They must not be treated as unrelated audit-only resources.
-    let fbio_opt = io.read32(FUSE_OPT_FBIO_DISABLE_AUDIT);
-    let fbio_status = io.read32(FUSE_STATUS_FBIO_AUDIT);
-    let fbpa_opt = io.read32(FUSE_OPT_FBPA_DISABLE_AUDIT);
-    let fbpa_status = io.read32(FUSE_STATUS_FBPA_AUDIT);
+    if bad(report.fuse_ctrl_before)
+        || (report.fuse_ctrl_before & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE
+        || (report.fuse_ctrl_before & FUSE_CTRL_CMD_MASK) != 0
+        || bad(report.debugctrl_before)
+        || bad(report.en_sw_before)
+        || report.wdata != 0
+        || !tpc_required_gates(layout)
+            .iter()
+            .all(|gate| gate_open(io.read32(gate.addr)))
+    {
+        return if report.wdata != 0 {
+            Err(FbpRopEditError::WdataNonZero)
+        } else {
+            Err(FbpRopEditError::Preflight)
+        };
+    }
 
-    report.fbp_disable_before = fbp_opt;
-    report.fbp_disable_after = fbp_opt;
-    report.fbp_ctrl_before = fbp_ctrl;
-    report.fbp_ctrl_after = fbp_ctrl;
-    report.fbp_status_before = fbp_status;
-    report.fbp_status_after = fbp_status;
-    report.rop_disable_before = rop_opt;
-    report.rop_disable_after = rop_opt;
-    report.rop_status_before = rop_status;
-    report.rop_status_after = rop_status;
-    report.fbio_disable_audit = fbio_opt;
-    report.fbio_status_audit = fbio_status;
-    report.fbpa_disable_audit = fbpa_opt;
-    report.fbpa_status_audit = fbpa_status;
-
-    if [ctrl, dbg, report.en_sw_before, report.wdata,
-        report.gr_topo, report.ring_enum_fbp, report.ring_enum_ltc,
-        report.ptop_ltc_per_fbp,
-        fbp_opt, fbp_def, fbp_cp, fbp_ctrl, fbp_status,
-        rop_opt, rop_def, rop_cp, rop_status,
-        fbio_opt, fbio_status, fbpa_opt, fbpa_status]
+    if options.fbp
+        && [
+            report.fbp.opt_before,
+            report.fbp.defective_before,
+            report.fbp.disable_cp_before,
+            report.fbp.ctrl_before,
+            report.fbp.status_before,
+        ]
         .into_iter()
         .any(bad)
     {
         return Err(FbpRopEditError::Preflight);
     }
-    if report.wdata != 0 {
-        return Err(FbpRopEditError::WdataNonZero);
+    if options.fbpa
+        && [
+            report.fbpa.opt_before,
+            report.fbpa.defective_before,
+            report.fbpa.disable_cp_before,
+            report.fbpa.ctrl_before,
+            report.fbpa.status_before,
+        ]
+        .into_iter()
+        .any(bad)
+    {
+        return Err(FbpRopEditError::Preflight);
+    }
+    if options.fbio
+        && [
+            report.fbio.opt_before,
+            report.fbio.defective_before,
+            report.fbio.disable_cp_before,
+            report.fbio.ctrl_before,
+            report.fbio.status_before,
+        ]
+        .into_iter()
+        .any(bad)
+    {
+        return Err(FbpRopEditError::Preflight);
+    }
+    if options.rop_l2
+        && [
+            report.fbp.ctrl_before,
+            report.rop_l2.opt_before,
+            report.rop_l2.defective_before,
+            report.rop_l2.disable_cp_before,
+        ]
+        .into_iter()
+        .chain(report.rop_status_by_fbp)
+        .any(bad)
+    {
+        return Err(FbpRopEditError::Preflight);
     }
 
-    const FBP3_BIT: u32 = 1 << 3;
-    const FBP3_LTC_MASK: u32 = 0x3;
-    const FBP3_ROP_L2_MASK: u32 = 0xc0;
-    let parent_partition_absent =
-        report.rop_count == 3
-            && report.fbio_slots == 6
-            && ring_enum_count(report.ring_enum_fbp) == 3
-            && ring_enum_count(report.ring_enum_ltc) == 6
-            && report.ptop_ltc_per_fbp == 2
-            && report.active_fbp_mask == 0x7
-            && report.active_ltc_mask_by_fbp == [0x3, 0x3, 0x3, 0x0]
-            && report.fbp_disable_before & FBP3_BIT != 0
-            && report.fbp_status_before & FBP3_BIT != 0
-            && report.fbpa_disable_audit & FBP3_BIT != 0
-            && report.fbpa_status_audit & FBP3_BIT != 0
-            && report.fbio_disable_audit & FBP3_BIT != 0
-            && report.fbio_status_audit & FBP3_BIT != 0
-            && report.rop_disable_before & FBP3_ROP_L2_MASK == FBP3_ROP_L2_MASK
-            && report.rop_status_by_fbp[3] & FBP3_LTC_MASK == FBP3_LTC_MASK;
-
-    if parent_partition_absent {
-        Err(FbpRopEditError::ParentPartitionAbsent)
-    } else {
-        Err(FbpRopEditError::WritePathUnverified)
+    if options.fbp {
+        report.fbp.target_mask = fbp_rop_mask_from_status(
+            report.fbp.opt_before,
+            report.fbp.defective_before,
+            report.fbp.disable_cp_before,
+            report.fbp.status_before,
+        );
     }
+    if options.fbpa {
+        report.fbpa.target_mask = fbp_rop_mask_from_status(
+            report.fbpa.opt_before,
+            report.fbpa.defective_before,
+            report.fbpa.disable_cp_before,
+            report.fbpa.status_before,
+        );
+    }
+    if options.fbio {
+        report.fbio.target_mask = fbp_rop_mask_from_status(
+            report.fbio.opt_before,
+            report.fbio.defective_before,
+            report.fbio.disable_cp_before,
+            report.fbio.status_before,
+        );
+    }
+    if options.rop_l2 {
+        let flattened_status = fbp_rop_status_mask(
+            &report.rop_status_by_fbp,
+            report.ptop_ltc_per_fbp,
+        )
+        .ok_or(FbpRopEditError::Preflight)?;
+        report.rop_l2.target_mask = fbp_rop_mask_from_status(
+            report.rop_l2.opt_before,
+            report.rop_l2.defective_before,
+            report.rop_l2.disable_cp_before,
+            flattened_status,
+        );
+    }
+
+    report.fbp.opt_after = report.fbp.opt_before;
+    report.fbp.defective_after = report.fbp.defective_before;
+    report.fbp.disable_cp_after = report.fbp.disable_cp_before;
+    report.fbp.ctrl_after = report.fbp.ctrl_before;
+    report.fbp.status_after = report.fbp.status_before;
+
+    report.fbpa.opt_after = report.fbpa.opt_before;
+    report.fbpa.defective_after = report.fbpa.defective_before;
+    report.fbpa.disable_cp_after = report.fbpa.disable_cp_before;
+    report.fbpa.ctrl_after = report.fbpa.ctrl_before;
+    report.fbpa.status_after = report.fbpa.status_before;
+
+    report.fbio.opt_after = report.fbio.opt_before;
+    report.fbio.defective_after = report.fbio.defective_before;
+    report.fbio.disable_cp_after = report.fbio.disable_cp_before;
+    report.fbio.ctrl_after = report.fbio.ctrl_before;
+    report.fbio.status_after = report.fbio.status_before;
+
+    report.rop_l2.opt_after = report.rop_l2.opt_before;
+    report.rop_l2.defective_after = report.rop_l2.defective_before;
+    report.rop_l2.disable_cp_after = report.rop_l2.disable_cp_before;
+
+    report.fbp.opt_after &= !report.fbp.target_mask;
+    report.fbp.defective_after &= !report.fbp.target_mask;
+    report.fbp.disable_cp_after &= !report.fbp.target_mask;
+    report.fbp.ctrl_after &= !report.fbp.target_mask;
+    report.fbpa.opt_after &= !report.fbpa.target_mask;
+    report.fbpa.defective_after &= !report.fbpa.target_mask;
+    report.fbpa.disable_cp_after &= !report.fbpa.target_mask;
+    report.fbpa.ctrl_after &= !report.fbpa.target_mask;
+    report.fbio.opt_after &= !report.fbio.target_mask;
+    report.fbio.defective_after &= !report.fbio.target_mask;
+    report.fbio.disable_cp_after &= !report.fbio.target_mask;
+    report.fbio.ctrl_after &= !report.fbio.target_mask;
+    report.rop_l2.opt_after &= !report.rop_l2.target_mask;
+    report.rop_l2.defective_after &= !report.rop_l2.target_mask;
+    report.rop_l2.disable_cp_after &= !report.rop_l2.target_mask;
+
+    for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+        report.rop_status_after_by_fbp[index] = report.rop_status_by_fbp[index];
+        if report.rop_l2.target_mask != 0 {
+            let shift = (index as u32) * report.ptop_ltc_per_fbp;
+            let local_mask = (report.rop_l2.target_mask >> shift)
+                & ((1u32 << report.ptop_ltc_per_fbp) - 1);
+            report.rop_status_after_by_fbp[index] &= !local_mask;
+        }
+    }
+
+    let any_target = report.fbp.target_mask != 0
+        || report.fbpa.target_mask != 0
+        || report.fbio.target_mask != 0
+        || report.rop_l2.target_mask != 0;
+    if !any_target {
+        report.en_sw_after = io.read32(FUSE_EN_SW_OVERRIDE);
+        report.wdata = io.read32(FUSE_WDATA);
+        report.gr_topo_after = io.read32(GR_TOPO_STATUS);
+        report.ring_enum_fbp_after = io.read32(RING_ENUM_FBP);
+        report.ring_enum_ltc_after = io.read32(RING_ENUM_LTC);
+        if report.wdata != 0 {
+            return Err(FbpRopEditError::WdataNonZero);
+        }
+        return Ok(());
+    }
+
+    // Capture every volatile fuse shadow before the one Row-0/1 sense.
+    for (index, slot) in shadows.iter_mut().enumerate() {
+        *slot = io.read32(FUSE_SHADOW_START + (index as u32) * 4);
+    }
+    let sense_dbg = report.debugctrl_before | FUSE_DEBUGCTRL_SENSE_ZERO;
+    io.write32(FUSE_DEBUGCTRL, sense_dbg);
+    report.debugctrl_armed = io.read32(FUSE_DEBUGCTRL);
+    if bad(report.debugctrl_armed)
+        || (report.debugctrl_armed & FUSE_DEBUGCTRL_SENSE_ZERO) == 0
+    {
+        io.write32(FUSE_DEBUGCTRL, report.debugctrl_before);
+        report.debugctrl_after = io.read32(FUSE_DEBUGCTRL);
+        return Err(FbpRopEditError::Preflight);
+    }
+
+    let (sense_result, trace) =
+        fuse_sense_ctrl_at_trace(io, FUSE_CTRL, FUSE_WDATA);
+    report.fuse_ctrl_after_cmd = trace.ctrl_after_cmd;
+    report.fuse_ctrl_at_idle = trace.ctrl_at_idle;
+    report.fuse_ctrl_sense_saw_nonidle = trace.saw_nonidle;
+    report.fuse_ctrl_sense_polls = trace.polls;
+    io.write32(FUSE_DEBUGCTRL, report.debugctrl_before);
+    report.debugctrl_after = io.read32(FUSE_DEBUGCTRL);
+    if report.debugctrl_after != report.debugctrl_before {
+        return Err(FbpRopEditError::DebugCtrlRestore);
+    }
+    match sense_result {
+        Ok(()) => report.sense_done = true,
+        Err(Error::WdataNonZero) => return Err(FbpRopEditError::WdataNonZero),
+        Err(Error::SenseFailed) => return Err(FbpRopEditError::SenseFailed),
+        Err(Error::SenseTimeout) => return Err(FbpRopEditError::SenseTimeout),
+        Err(_) => return Err(FbpRopEditError::Preflight),
+    }
+
+    for (index, &pre) in shadows.iter().enumerate() {
+        let offset = FUSE_SHADOW_START + (index as u32) * 4;
+        if io.read32(offset) != pre {
+            report.shadows_changed_by_sense =
+                report.shadows_changed_by_sense.saturating_add(1);
+        }
+    }
+
+    io.write32(FUSE_EN_SW_OVERRIDE, 1);
+    report.en_sw_after = io.read32(FUSE_EN_SW_OVERRIDE);
+    if report.en_sw_after != 1 {
+        return Err(FbpRopEditError::ShadowVerify);
+    }
+
+    // Restore every unrelated non-overridable-safe shadow before applying
+    // the selected four memory domains. The selected OPT/DEF/CP/CTRL words
+    // are held out as one transaction-wide target set.
+    for (index, &pre) in shadows.iter().enumerate() {
+        let offset = FUSE_SHADOW_START + (index as u32) * 4;
+        if fbp_rop_is_target_shadow(offset, report) {
+            continue;
+        }
+        if non_overridable_slot(offset).is_some() {
+            let after = io.read32(offset);
+            if !bad(pre) && pre != u32::MAX && pre != 0 && after == 0 {
+                report.non_overridable_dropped =
+                    report.non_overridable_dropped.saturating_add(1);
+            }
+            continue;
+        }
+        if bad(pre) || pre == u32::MAX {
+            continue;
+        }
+        if io.read32(offset) != pre {
+            io.write32(offset, pre);
+            if io.read32(offset) == pre {
+                report.shadows_restored = report.shadows_restored.saturating_add(1);
+            } else {
+                report.shadow_restore_failed =
+                    report.shadow_restore_failed.saturating_add(1);
+            }
+        }
+    }
+    if report.shadow_restore_failed != 0 {
+        return Err(FbpRopEditError::ShadowRestore);
+    }
+
+    // Write children first. FBIO and FBPA have dedicated CTRL_OPT commit
+    // registers; ROP/L2 has no separate CTRL_OPT in the mapped Turing bank
+    // and is committed by the parent FBP CTRL_OPT write below.
+    report.target_changed = true;
+    if report.fbio.target_mask != 0 {
+        io.write32(FUSE_OPT_FBIO_DISABLE, report.fbio.opt_after);
+        if report.fbio.defective_after != report.fbio.defective_before {
+            io.write32(FUSE_OPT_FBIO_DEFECTIVE, report.fbio.defective_after);
+        }
+        if report.fbio.disable_cp_after != report.fbio.disable_cp_before {
+            io.write32(FUSE_OPT_FBIO_DISABLE_CP, report.fbio.disable_cp_after);
+        }
+        io.write32(FUSE_CTRL_OPT_FBIO, report.fbio.ctrl_after);
+    }
+    if report.fbpa.target_mask != 0 {
+        io.write32(FUSE_OPT_FBPA_DISABLE, report.fbpa.opt_after);
+        if report.fbpa.defective_after != report.fbpa.defective_before {
+            io.write32(FUSE_OPT_FBPA_DEFECTIVE, report.fbpa.defective_after);
+        }
+        if report.fbpa.disable_cp_after != report.fbpa.disable_cp_before {
+            io.write32(FUSE_OPT_FBPA_DISABLE_CP, report.fbpa.disable_cp_after);
+        }
+        io.write32(FUSE_CTRL_OPT_FBPA, report.fbpa.ctrl_after);
+    }
+    if report.rop_l2.target_mask != 0 {
+        io.write32(FUSE_OPT_ROP_L2_DISABLE, report.rop_l2.opt_after);
+        if report.rop_l2.defective_after != report.rop_l2.defective_before {
+            io.write32(FUSE_OPT_ROP_L2_DEFECTIVE, report.rop_l2.defective_after);
+        }
+        if report.rop_l2.disable_cp_after != report.rop_l2.disable_cp_before {
+            io.write32(FUSE_OPT_ROP_L2_DISABLE_CP, report.rop_l2.disable_cp_after);
+        }
+    }
+    if report.fbp.target_mask != 0 {
+        io.write32(FUSE_OPT_FBP_DISABLE, report.fbp.opt_after);
+        if report.fbp.defective_after != report.fbp.defective_before {
+            io.write32(FUSE_OPT_FBP_DEFECTIVE, report.fbp.defective_after);
+        }
+        if report.fbp.disable_cp_after != report.fbp.disable_cp_before {
+            io.write32(FUSE_OPT_FBP_DISABLE_CP, report.fbp.disable_cp_after);
+        }
+    }
+    if report.fbp.target_mask != 0 || report.rop_l2.target_mask != 0 {
+        io.write32(FUSE_CTRL_OPT_FBP, report.fbp.ctrl_after);
+    }
+
+    // Give each status mirror a bounded 5 ms to follow its CTRL/OPT commit.
+    for _ in 0..50 {
+        let fbp_ok = report.fbp.target_mask == 0
+            || (io.read32(FUSE_STATUS_OPT_FBP) & report.fbp.target_mask)
+                == (report.fbp.status_before & !report.fbp.target_mask);
+        let fbpa_ok = report.fbpa.target_mask == 0
+            || (io.read32(FUSE_STATUS_OPT_FBPA) & report.fbpa.target_mask)
+                == (report.fbpa.status_before & !report.fbpa.target_mask);
+        let fbio_ok = report.fbio.target_mask == 0
+            || (io.read32(FUSE_STATUS_OPT_FBIO) & report.fbio.target_mask)
+                == (report.fbio.status_before & !report.fbio.target_mask);
+        let mut rop_ok = true;
+        if report.rop_l2.target_mask != 0 {
+            for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+                let current =
+                    io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+                let shift = (index as u32) * report.ptop_ltc_per_fbp;
+                let local_mask = (report.rop_l2.target_mask >> shift)
+                    & ((1u32 << report.ptop_ltc_per_fbp) - 1);
+                if (current & local_mask)
+                    != (report.rop_status_by_fbp[index] & !local_mask)
+                {
+                    rop_ok = false;
+                }
+            }
+        }
+        if fbp_ok && fbpa_ok && fbio_ok && rop_ok {
+            break;
+        }
+        io.delay_us(100);
+    }
+
+    report.fbp.opt_after = io.read32(FUSE_OPT_FBP_DISABLE);
+    report.fbp.defective_after = io.read32(FUSE_OPT_FBP_DEFECTIVE);
+    report.fbp.disable_cp_after = io.read32(FUSE_OPT_FBP_DISABLE_CP);
+    report.fbp.ctrl_after = io.read32(FUSE_CTRL_OPT_FBP);
+    report.fbp.status_after = io.read32(FUSE_STATUS_OPT_FBP);
+
+    report.fbpa.opt_after = io.read32(FUSE_OPT_FBPA_DISABLE);
+    report.fbpa.defective_after = io.read32(FUSE_OPT_FBPA_DEFECTIVE);
+    report.fbpa.disable_cp_after = io.read32(FUSE_OPT_FBPA_DISABLE_CP);
+    report.fbpa.ctrl_after = io.read32(FUSE_CTRL_OPT_FBPA);
+    report.fbpa.status_after = io.read32(FUSE_STATUS_OPT_FBPA);
+
+    report.fbio.opt_after = io.read32(FUSE_OPT_FBIO_DISABLE);
+    report.fbio.defective_after = io.read32(FUSE_OPT_FBIO_DEFECTIVE);
+    report.fbio.disable_cp_after = io.read32(FUSE_OPT_FBIO_DISABLE_CP);
+    report.fbio.ctrl_after = io.read32(FUSE_CTRL_OPT_FBIO);
+    report.fbio.status_after = io.read32(FUSE_STATUS_OPT_FBIO);
+
+    report.rop_l2.opt_after = io.read32(FUSE_OPT_ROP_L2_DISABLE);
+    report.rop_l2.defective_after = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
+    report.rop_l2.disable_cp_after = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
+    for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+        report.rop_status_after_by_fbp[index] =
+            io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+    }
+
+    report.en_sw_after = io.read32(FUSE_EN_SW_OVERRIDE);
+    report.wdata = io.read32(FUSE_WDATA);
+    report.gr_topo_after = io.read32(GR_TOPO_STATUS);
+    report.ring_enum_fbp_after = io.read32(RING_ENUM_FBP);
+    report.ring_enum_ltc_after = io.read32(RING_ENUM_LTC);
+
+    let target_regs_ok =
+        (report.fbp.target_mask == 0
+            || (report.fbp.opt_after == report.fbp.opt_before & !report.fbp.target_mask
+                && report.fbp.defective_after
+                    == report.fbp.defective_before & !report.fbp.target_mask
+                && report.fbp.disable_cp_after
+                    == report.fbp.disable_cp_before & !report.fbp.target_mask
+                && report.fbp.ctrl_after == report.fbp.ctrl_before & !report.fbp.target_mask))
+        && (report.fbpa.target_mask == 0
+            || (report.fbpa.opt_after == report.fbpa.opt_before & !report.fbpa.target_mask
+                && report.fbpa.defective_after
+                    == report.fbpa.defective_before & !report.fbpa.target_mask
+                && report.fbpa.disable_cp_after
+                    == report.fbpa.disable_cp_before & !report.fbpa.target_mask
+                && report.fbpa.ctrl_after
+                    == report.fbpa.ctrl_before & !report.fbpa.target_mask))
+        && (report.fbio.target_mask == 0
+            || (report.fbio.opt_after == report.fbio.opt_before & !report.fbio.target_mask
+                && report.fbio.defective_after
+                    == report.fbio.defective_before & !report.fbio.target_mask
+                && report.fbio.disable_cp_after
+                    == report.fbio.disable_cp_before & !report.fbio.target_mask
+                && report.fbio.ctrl_after
+                    == report.fbio.ctrl_before & !report.fbio.target_mask))
+        && (report.rop_l2.target_mask == 0
+            || (report.rop_l2.opt_after
+                == report.rop_l2.opt_before & !report.rop_l2.target_mask
+                && report.rop_l2.defective_after
+                    == report.rop_l2.defective_before & !report.rop_l2.target_mask
+                && report.rop_l2.disable_cp_after
+                    == report.rop_l2.disable_cp_before & !report.rop_l2.target_mask));
+    if !target_regs_ok {
+        return Err(FbpRopEditError::TargetWrite);
+    }
+
+    let status_regs_ok =
+        (report.fbp.target_mask == 0
+            || (report.fbp.status_after & report.fbp.target_mask)
+                == (report.fbp.status_before & !report.fbp.target_mask))
+        && (report.fbpa.target_mask == 0
+            || (report.fbpa.status_after & report.fbpa.target_mask)
+                == (report.fbpa.status_before & !report.fbpa.target_mask))
+        && (report.fbio.target_mask == 0
+            || (report.fbio.status_after & report.fbio.target_mask)
+                == (report.fbio.status_before & !report.fbio.target_mask))
+        && (report.rop_l2.target_mask == 0
+            || (0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT).all(|index| {
+                let shift = (index as u32) * report.ptop_ltc_per_fbp;
+                let local_mask = (report.rop_l2.target_mask >> shift)
+                    & ((1u32 << report.ptop_ltc_per_fbp) - 1);
+                (report.rop_status_after_by_fbp[index] & local_mask)
+                    == (report.rop_status_by_fbp[index] & !local_mask)
+            }));
+    if !status_regs_ok {
+        return Err(FbpRopEditError::TargetStatus);
+    }
+
+    let scp_debug = |value: u32| !bad(value) && (value & SCP_CTL_STAT_DEBUG_MODE) != 0;
+    let priv_sec_en = io.read32(FUSE_OPT_PRIV_SEC_EN);
+    let gsp_dbg_dis = io.read32(FUSE_OPT_GSP_DEBUG_DIS);
+    let sec2_scp = io.read32(SEC2_SCP_CTL_STAT);
+    let gsp_scp = io.read32(GSP_SCP_CTL_STAT);
+    if report.wdata != 0
+        || report.en_sw_after != 1
+        || priv_sec_en != 1
+        || gsp_dbg_dis != 1
+        || bad(sec2_scp)
+        || bad(gsp_scp)
+        || scp_debug(sec2_scp)
+        || scp_debug(gsp_scp)
+        || !tpc_required_gates(layout)
+            .iter()
+            .all(|gate| gate_open(io.read32(gate.addr)))
+    {
+        return if report.wdata != 0 {
+            Err(FbpRopEditError::WdataNonZero)
+        } else {
+            Err(FbpRopEditError::ShadowVerify)
+        };
+    }
+    Ok(())
+}
+
+fn restore_fbp_rop_targets(
+    io: &mut impl CmpIo,
+    report: &mut FbpRopEditReport,
+) -> bool {
+    let mut ok = true;
+    // Reverse the original commit order: parent FBP first, then ROP/L2,
+    // FBPA, and FBIO. The status mirrors are checked after all CTRL writes.
+    for (offset, pre) in [
+        (FUSE_CTRL_OPT_FBP, report.fbp.ctrl_before),
+        (FUSE_OPT_FBP_DISABLE_CP, report.fbp.disable_cp_before),
+        (FUSE_OPT_FBP_DEFECTIVE, report.fbp.defective_before),
+        (FUSE_OPT_FBP_DISABLE, report.fbp.opt_before),
+        (FUSE_OPT_ROP_L2_DISABLE_CP, report.rop_l2.disable_cp_before),
+        (FUSE_OPT_ROP_L2_DEFECTIVE, report.rop_l2.defective_before),
+        (FUSE_OPT_ROP_L2_DISABLE, report.rop_l2.opt_before),
+        (FUSE_CTRL_OPT_FBPA, report.fbpa.ctrl_before),
+        (FUSE_OPT_FBPA_DISABLE_CP, report.fbpa.disable_cp_before),
+        (FUSE_OPT_FBPA_DEFECTIVE, report.fbpa.defective_before),
+        (FUSE_OPT_FBPA_DISABLE, report.fbpa.opt_before),
+        (FUSE_CTRL_OPT_FBIO, report.fbio.ctrl_before),
+        (FUSE_OPT_FBIO_DISABLE_CP, report.fbio.disable_cp_before),
+        (FUSE_OPT_FBIO_DEFECTIVE, report.fbio.defective_before),
+        (FUSE_OPT_FBIO_DISABLE, report.fbio.opt_before),
+    ] {
+        if !fbp_rop_restore_register(io, offset, pre) {
+            ok = false;
+        }
+    }
+    for _ in 0..50 {
+        let fbp = io.read32(FUSE_STATUS_OPT_FBP);
+        let fbpa = io.read32(FUSE_STATUS_OPT_FBPA);
+        let fbio = io.read32(FUSE_STATUS_OPT_FBIO);
+        let mut rop = true;
+        for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+            let current = io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+            if current != report.rop_status_by_fbp[index] {
+                rop = false;
+            }
+        }
+        if fbp == report.fbp.status_before
+            && fbpa == report.fbpa.status_before
+            && fbio == report.fbio.status_before
+            && rop
+        {
+            break;
+        }
+        io.delay_us(100);
+    }
+    report.fbp.status_after = io.read32(FUSE_STATUS_OPT_FBP);
+    report.fbpa.status_after = io.read32(FUSE_STATUS_OPT_FBPA);
+    report.fbio.status_after = io.read32(FUSE_STATUS_OPT_FBIO);
+    for index in 0..FUSE_STATUS_OPT_ROP_L2_FBP_COUNT {
+        report.rop_status_after_by_fbp[index] =
+            io.read32(FUSE_STATUS_OPT_ROP_L2_FBP_BASE + (index as u32) * 4);
+    }
+    ok &= report.fbp.status_after == report.fbp.status_before
+        && report.fbpa.status_after == report.fbpa.status_before
+        && report.fbio.status_after == report.fbio.status_before
+        && report.rop_status_after_by_fbp == report.rop_status_by_fbp;
+    report.fbp.opt_after = io.read32(FUSE_OPT_FBP_DISABLE);
+    report.fbp.defective_after = io.read32(FUSE_OPT_FBP_DEFECTIVE);
+    report.fbp.disable_cp_after = io.read32(FUSE_OPT_FBP_DISABLE_CP);
+    report.fbp.ctrl_after = io.read32(FUSE_CTRL_OPT_FBP);
+    report.fbpa.opt_after = io.read32(FUSE_OPT_FBPA_DISABLE);
+    report.fbpa.defective_after = io.read32(FUSE_OPT_FBPA_DEFECTIVE);
+    report.fbpa.disable_cp_after = io.read32(FUSE_OPT_FBPA_DISABLE_CP);
+    report.fbpa.ctrl_after = io.read32(FUSE_CTRL_OPT_FBPA);
+    report.fbio.opt_after = io.read32(FUSE_OPT_FBIO_DISABLE);
+    report.fbio.defective_after = io.read32(FUSE_OPT_FBIO_DEFECTIVE);
+    report.fbio.disable_cp_after = io.read32(FUSE_OPT_FBIO_DISABLE_CP);
+    report.fbio.ctrl_after = io.read32(FUSE_CTRL_OPT_FBIO);
+    report.rop_l2.opt_after = io.read32(FUSE_OPT_ROP_L2_DISABLE);
+    report.rop_l2.defective_after = io.read32(FUSE_OPT_ROP_L2_DEFECTIVE);
+    report.rop_l2.disable_cp_after = io.read32(FUSE_OPT_ROP_L2_DISABLE_CP);
+    ok &= report.fbp.opt_after == report.fbp.opt_before
+        && report.fbp.defective_after == report.fbp.defective_before
+        && report.fbp.disable_cp_after == report.fbp.disable_cp_before
+        && report.fbp.ctrl_after == report.fbp.ctrl_before
+        && report.fbpa.opt_after == report.fbpa.opt_before
+        && report.fbpa.defective_after == report.fbpa.defective_before
+        && report.fbpa.disable_cp_after == report.fbpa.disable_cp_before
+        && report.fbpa.ctrl_after == report.fbpa.ctrl_before
+        && report.fbio.opt_after == report.fbio.opt_before
+        && report.fbio.defective_after == report.fbio.defective_before
+        && report.fbio.disable_cp_after == report.fbio.disable_cp_before
+        && report.fbio.ctrl_after == report.fbio.ctrl_before
+        && report.rop_l2.opt_after == report.rop_l2.opt_before
+        && report.rop_l2.defective_after == report.rop_l2.defective_before
+        && report.rop_l2.disable_cp_after == report.rop_l2.disable_cp_before;
+    ok
 }
 
 pub fn run_fbp_rop_edit(
     io: &mut impl CmpIo,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    options: FbpRopEditOptions,
 ) -> FbpRopEditReport {
-    let mut report = FbpRopEditReport::new();
-    let result = execute_fbp_rop_edit(io, shadows, &mut report, false);
-    report.result = result;
-    report
-}
-
-pub fn run_rop_l2_edit(
-    io: &mut impl CmpIo,
-    shadows: &mut [u32; FUSE_SHADOW_COUNT],
-) -> FbpRopEditReport {
-    let mut report = FbpRopEditReport::new();
-    let result = execute_fbp_rop_edit(io, shadows, &mut report, true);
-    report.result = result;
+    let mut report = FbpRopEditReport::new(options);
+    let work = execute_fbp_rop_edit(io, shadows, options, &mut report);
+    if let Err(error) = work {
+        let mut rollback_ok = true;
+        if report.target_changed {
+            rollback_ok &= restore_fbp_rop_targets(io, &mut report);
+            report.target_error_restored = Some(rollback_ok);
+        }
+        let en_sw = if report.sense_done {
+            if io.read32(FUSE_EN_SW_OVERRIDE) != 1 {
+                io.write32(FUSE_EN_SW_OVERRIDE, 1);
+            }
+            let after = io.read32(FUSE_EN_SW_OVERRIDE);
+            report.en_sw_after = after;
+            report.en_sw_error_safe = Some(after == 1);
+            after == 1
+        } else if !bad(report.en_sw_before) {
+            if io.read32(FUSE_EN_SW_OVERRIDE) != report.en_sw_before {
+                io.write32(FUSE_EN_SW_OVERRIDE, report.en_sw_before);
+            }
+            let after = io.read32(FUSE_EN_SW_OVERRIDE);
+            report.en_sw_after = after;
+            report.en_sw_error_safe = Some(after == report.en_sw_before);
+            after == report.en_sw_before
+        } else {
+            report.en_sw_error_safe = Some(false);
+            false
+        };
+        if !rollback_ok || !en_sw {
+            report.result = Err(FbpRopEditError::RollbackFailed);
+        } else {
+            report.result = Err(error);
+        }
+    } else {
+        report.result = Ok(());
+    }
     report
 }
 
